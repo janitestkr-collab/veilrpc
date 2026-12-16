@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { BanIcon, CheckCircleIcon, CheckIcon, ChevronRightIcon, CopyIcon } from './Icons'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { ActivityIcon, BanIcon, CheckCircleIcon, CheckIcon, ChevronRightIcon, CopyIcon } from './Icons'
 import {
   isValidEvmAddress,
   normalizeUrlForProbe,
@@ -16,6 +16,7 @@ import {
   formatMs,
   formatUnits,
   shortHex,
+  validateRoutingProof,
   type FlowKey,
   type RoutingProof,
   type ShaStatus,
@@ -68,27 +69,39 @@ export function PrivateInspector({
   const copyTimerRef = useRef<number | null>(null)
   const manualInputRef = useRef<HTMLInputElement | null>(null)
 
-  const metrics = deriveProofMetrics(proof)
+  const proofValidation = useMemo(
+    () => (ssotValid ? validateRoutingProof(proof) : { ok: false, issues: ['SSOT validation failed'] }),
+    [proof, ssotValid],
+  )
+  const isProofValid = ssotValid && proofValidation.ok
+  const metrics = useMemo(
+    () => (isProofValid ? deriveProofMetrics(proof) : null),
+    [isProofValid, proof],
+  )
   const resolvedShaStatus: ShaStatus =
     shaStatus ?? (sha256Hex === null ? 'checking' : sha256Hex === EXPECTED_SSOT_SHA256 ? 'verified' : 'mismatch')
   const sessionBlockCount = totalSessionBlocks ?? browserReceiptCount
 
-  const activeFlowSummary = proof.flows[activeFlow]
-  const sampleCount = activeFlowSummary.samples.length
+  const activeFlowSummary = isProofValid ? proof.flows[activeFlow] : null
+  const sampleCount = activeFlowSummary ? activeFlowSummary.samples.length : 0
   const safeRunIndex = sampleCount > 0 ? Math.min(Math.max(0, selectedRun), sampleCount - 1) : 0
 
-  const walletSample =
-    proof.flows.wallet_metadata_shield.samples[safeRunIndex] ??
-    proof.flows.wallet_metadata_shield.samples[0]
-  const defiSample =
-    proof.flows.defi_quote_simulation.samples[safeRunIndex] ??
-    proof.flows.defi_quote_simulation.samples[0]
-  const contractSample =
-    proof.flows.contract_safety_agent.samples[safeRunIndex] ??
-    proof.flows.contract_safety_agent.samples[0]
+  const walletSample = isProofValid
+    ? (proof.flows.wallet_metadata_shield.samples[safeRunIndex] ??
+      proof.flows.wallet_metadata_shield.samples[0])
+    : undefined
+  const defiSample = isProofValid
+    ? (proof.flows.defi_quote_simulation.samples[safeRunIndex] ??
+      proof.flows.defi_quote_simulation.samples[0])
+    : undefined
+  const contractSample = isProofValid
+    ? (proof.flows.contract_safety_agent.samples[safeRunIndex] ??
+      proof.flows.contract_safety_agent.samples[0])
+    : undefined
 
-  const primaryAddress: string | null =
-    activeFlow === 'wallet_metadata_shield'
+  const primaryAddress: string | null = !isProofValid
+    ? null
+    : activeFlow === 'wallet_metadata_shield'
       ? (walletSample?.result?.owner ?? null)
       : activeFlow === 'defi_quote_simulation'
         ? (defiSample?.result?.pair ?? null)
@@ -217,11 +230,36 @@ export function PrivateInspector({
     onResetCustom()
   }
 
-  const integrityTrusted =
-    ssotValid &&
+  if (!isProofValid || !metrics || !activeFlowSummary) {
+    return (
+      <aside className="inspector-surface" aria-label="BNB Chain Private Inspector">
+        <div className="inspector-header">
+          <h2 className="inspector-title">BNB Chain Private Inspector</h2>
+        </div>
+        <div className="inspector-status-banner inspector-status-banner-warn" role="alert">
+          <BanIcon className="status-icon" />
+          <span>SSOT validation failed: saved Node proof cannot be verified</span>
+        </div>
+        <ul className="invalid-ssot-list">
+          {proofValidation.issues.map((issue, idx) => (
+            <li key={`${idx}-${issue}`}>{issue}</li>
+          ))}
+        </ul>
+      </aside>
+    )
+  }
+
+  const integrityVerified =
+    isProofValid &&
+    proof.verdict === 'PASS' &&
     metrics.isCompletePass &&
-    resolvedShaStatus !== 'mismatch' &&
-    resolvedShaStatus !== 'error'
+    resolvedShaStatus === 'verified'
+
+  const isCheckingDigest =
+    isProofValid &&
+    proof.verdict === 'PASS' &&
+    metrics.isCompletePass &&
+    resolvedShaStatus === 'checking'
 
   const shaLabel =
     resolvedShaStatus === 'verified'
@@ -240,15 +278,16 @@ export function PrivateInspector({
         : `${sessionBlockCount} session blocks`
       : `${formatDecisionMs(metrics.maxNodeDecisionMs, 2)} Node block`
 
-  const bannerMessage = !ssotValid
-    ? 'SSOT validation failed: saved Node proof cannot be verified'
-    : resolvedShaStatus === 'mismatch'
+  const bannerMessage =
+    resolvedShaStatus === 'mismatch'
       ? 'SSOT SHA-256 mismatch: saved Node proof digest differs from expected'
       : resolvedShaStatus === 'error'
         ? 'SSOT SHA-256 unavailable: digest could not be verified in browser'
-        : !metrics.isCompletePass
+        : !metrics.isCompletePass || proof.verdict !== 'PASS'
           ? `Saved Node run ${proof.verdict} (${metrics.completedFlows}/${metrics.totalFlows} flows, ${metrics.unexpectedSockets.length} unexpected sockets)`
-          : `Browser Guard Active, 0 Observed Node RPC Leaks (${sessionBlockLabel})`
+          : isCheckingDigest
+            ? `Verifying saved Node SSOT SHA-256 digest (${sessionBlockLabel})`
+            : `Browser Guard Active, 0 Observed Node RPC Leaks (${sessionBlockLabel})`
 
   return (
     <aside className="inspector-surface" aria-label="BNB Chain Private Inspector">
@@ -442,13 +481,17 @@ export function PrivateInspector({
       {/* Integrity-gated Fail-Closed Status Strip */}
       <div
         className={
-          integrityTrusted
+          integrityVerified
             ? 'inspector-status-banner'
-            : 'inspector-status-banner inspector-status-banner-warn'
+            : isCheckingDigest
+              ? 'inspector-status-banner inspector-status-banner-neutral'
+              : 'inspector-status-banner inspector-status-banner-warn'
         }
       >
-        {integrityTrusted ? (
+        {integrityVerified ? (
           <CheckCircleIcon className="status-icon" />
+        ) : isCheckingDigest ? (
+          <ActivityIcon className="status-icon" />
         ) : (
           <BanIcon className="status-icon" />
         )}

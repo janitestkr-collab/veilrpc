@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import test from 'node:test'
 import {
+  applySingleTargetProbeToMatrix,
   DEFAULT_BLOCKED_RPC_HOSTS,
   DEFAULT_PROBE_TARGETS,
   extractHostSafe,
@@ -22,6 +23,7 @@ import {
   formatDecisionMs,
   formatUnits,
   getObservedNetworksForFlow,
+  resolveBrowserGuardDisplay,
   shortHex,
   validateRoutingProof,
   type RoutingProof,
@@ -452,4 +454,347 @@ test('web/src/data/routingProof.json matches verbatim SSOT SHA-256, validates sc
   })
   assert.ok(mismatchMd.includes('MISMATCH'))
   assert.ok(!mismatchMd.includes('embedded digest'))
+})
+
+test('P0-2: subsequent single-target 3/4 error invalidates prior 8/8 matrix across state, dialog logic, and Markdown export', async () => {
+  const webJsonPath = resolve(process.cwd(), 'src/data/routingProof.json')
+  const raw = readFileSync(webJsonPath, 'utf8')
+  const proof = JSON.parse(raw) as RoutingProof
+  const digest = await computeSha256Hex(raw)
+
+  const { env } = createMockBrowserEnv()
+  const guard = installBrowserLeakGuard(env)
+  try {
+    // Step 1: Full 2-host x 4-API check succeeds (8/8 verified)
+    const verifiedMatrix = await guard.probeMatrix(DEFAULT_PROBE_TARGETS)
+    assert.equal(verifiedMatrix.overall, 'verified')
+    assert.equal(verifiedMatrix.blockedCalls, 8)
+    assert.equal(verifiedMatrix.totalChecks, 8)
+
+    // Step 2: Simulate regression where fetch stops blocking on BSC, then run single-target probe (3/4 error)
+    env.fetch = (async () => new Response('leaked', { status: 200 })) as typeof fetch
+    const failingBscReport = await guard.probeTarget('https://bsc-rpc.publicnode.com/')
+    assert.equal(failingBscReport.status, 'error')
+    assert.equal(failingBscReport.blockedCount, 3)
+    assert.equal(failingBscReport.errorCount, 1)
+    assert.equal(failingBscReport.totalChecks, 4)
+
+    // Step 3: State reconciliation immediately invalidates prior 8/8 matrix
+    const nextMatrix = applySingleTargetProbeToMatrix(verifiedMatrix, failingBscReport)
+    assert.equal(nextMatrix.overall, 'not_run')
+    assert.equal(nextMatrix.blockedCalls, 0)
+    assert.deepEqual(nextMatrix.apiStates, {
+      fetch: 'not_run',
+      XHR: 'not_run',
+      sendBeacon: 'not_run',
+      EventSource: 'not_run',
+    })
+
+    // Step 4: Dialog display logic surfaces latest failure both with invalidated matrix AND even if stale 8/8 matrix is passed
+    for (const matrixArg of [nextMatrix, verifiedMatrix]) {
+      const display = resolveBrowserGuardDisplay(matrixArg, failingBscReport)
+      assert.equal(display.overall, 'error')
+      assert.equal(display.bannerTone, 'warn')
+      assert.ok(display.bannerText.includes('bsc-rpc.publicnode.com'))
+      assert.ok(display.bannerText.includes('3/4 blocked'))
+      assert.ok(!display.bannerText.includes('8/8 calls blocked'))
+      assert.equal(display.apiStates.fetch, 'error')
+      assert.equal(display.apiStates.XHR, 'partial')
+      assert.equal(display.apiStates.sendBeacon, 'partial')
+      assert.equal(display.apiStates.EventSource, 'partial')
+      assert.ok(
+        Object.values(display.apiStates).every((st) => st !== 'verified'),
+        `No API chip may remain Verified after a 3/4 error: ${JSON.stringify(display.apiStates)}`,
+      )
+
+      // Step 5: Combined Markdown export surfaces latest failure (never stale 8/8 or verified)
+      const md = buildRoutingReportMarkdown(proof, guard.receipts(), digest, {
+        totalSessionBlocks: guard.totalSessionBlocks(),
+        shaStatus: 'verified',
+        matrixStatus: matrixArg,
+        lastTargetReport: failingBscReport,
+      })
+      assert.ok(md.includes('bsc-rpc.publicnode.com'))
+      assert.ok(md.includes('**error** (3/4 blocked, 0 unsupported, 1 errors; fetch: error, XHR: partial, sendBeacon: partial, EventSource: partial)'))
+      assert.ok(!md.includes('Browser matrix check status: **verified**'))
+      assert.ok(!md.includes('8/8 blocked'))
+    }
+  } finally {
+    guard.restore()
+  }
+})
+
+test('P1-1B: core-parity schema validation rejects all 4 structural mutations with zero exceptions', () => {
+  const webJsonPath = resolve(process.cwd(), 'src/data/routingProof.json')
+  const raw = readFileSync(webJsonPath, 'utf8')
+  const baseline = JSON.parse(raw) as RoutingProof
+
+  // Mutation 1: Missing DeFi flow
+  {
+    const clone = structuredClone(baseline) as unknown as Record<string, unknown>
+    delete (clone.flows as Record<string, unknown>).defi_quote_simulation
+    const res = validateRoutingProof(clone)
+    assert.equal(res.ok, false)
+    assert.ok(res.issues.some((i) => i.includes('defi_quote_simulation')))
+    const metrics = deriveProofMetrics(clone as unknown as RoutingProof)
+    assert.equal(metrics.isCompletePass, false)
+    assert.equal(metrics.completedFlows, 2)
+  }
+
+  // Mutation 2: Missing Wallet Run 3 assets
+  {
+    const clone = structuredClone(baseline) as unknown as {
+      flows: { wallet_metadata_shield: { samples: Array<{ result: Record<string, unknown> }> } }
+    }
+    delete clone.flows.wallet_metadata_shield.samples[2].result.assets
+    const res = validateRoutingProof(clone)
+    assert.equal(res.ok, false)
+    assert.ok(res.issues.some((i) => i.includes('wallet_metadata_shield')))
+    const metrics = deriveProofMetrics(clone as unknown as RoutingProof)
+    assert.equal(metrics.isCompletePass, false)
+    assert.equal(metrics.flowStats.wallet_metadata_shield.completed, 2)
+  }
+
+  // Mutation 3: Missing 1 Node bypass receipt (only BSC present, opBNB missing)
+  {
+    const clone = structuredClone(baseline)
+    clone.receipts = clone.receipts.slice(0, 1)
+    const res = validateRoutingProof(clone)
+    assert.equal(res.ok, false)
+    const metrics = deriveProofMetrics(clone)
+    assert.equal(metrics.isCompletePass, false)
+  }
+
+  // Mutation 4: Missing 1 Contract rpcRequest batch
+  {
+    const clone = structuredClone(baseline)
+    clone.flows.contract_safety_agent.samples[0].requests.pop()
+    const res = validateRoutingProof(clone)
+    assert.equal(res.ok, false)
+    const metrics = deriveProofMetrics(clone)
+    assert.equal(metrics.isCompletePass, false)
+    assert.equal(metrics.flowStats.contract_safety_agent.completed, 2)
+  }
+})
+
+test('P1-1A & P1-1B & P0-2 TSX render checks: strict checking-state gating, invalid-SSOT short-circuit, and dialog 8/8->3/4 failure', async () => {
+  const { createElement } = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { createServer } = await import('vite')
+
+  const webJsonPath = resolve(process.cwd(), 'src/data/routingProof.json')
+  const raw = readFileSync(webJsonPath, 'utf8')
+  const proof = JSON.parse(raw) as RoutingProof
+  const digest = await computeSha256Hex(raw)
+
+  const server = await createServer({
+    root: process.cwd(),
+    logLevel: 'silent',
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom',
+  })
+
+  try {
+    const [{ PrivateInspector }, { RoutingReportDialog }, { MixnetTopology }, { App }] =
+      await Promise.all([
+        server.ssrLoadModule('/src/components/PrivateInspector.tsx'),
+        server.ssrLoadModule('/src/components/RoutingReportDialog.tsx'),
+        server.ssrLoadModule('/src/components/MixnetTopology.tsx'),
+        server.ssrLoadModule('/src/App.tsx'),
+      ])
+
+    // 1. P1-1A: While shaStatus === 'checking', PrivateInspector must NOT show green success or 0 Observed Node RPC Leaks
+    const checkingInspectorHtml = renderToStaticMarkup(
+      createElement(PrivateInspector, {
+        proof,
+        activeFlow: 'wallet_metadata_shield',
+        selectedRun: 2,
+        onSelectRun: () => {},
+        onTestBypassHost: async () => [],
+        onResetCustom: () => {},
+        sha256Hex: null,
+        shaStatus: 'checking',
+        ssotValid: true,
+        browserReceiptCount: 0,
+        totalSessionBlocks: 0,
+      }),
+    )
+    assert.ok(checkingInspectorHtml.includes('inspector-status-banner-neutral'))
+    assert.ok(checkingInspectorHtml.includes('Verifying saved Node SSOT SHA-256 digest'))
+    assert.ok(!checkingInspectorHtml.includes('0 Observed Node RPC Leaks'))
+
+    // 2. P1-1A: While shaStatus === 'checking', RoutingReportDialog disables BOTH export buttons and avoids green 0 Observed Node Leaks badge
+    const checkingDialogHtml = renderToStaticMarkup(
+      createElement(RoutingReportDialog, {
+        open: true,
+        onClose: () => {},
+        proof,
+        rawProofJson: raw,
+        browserReceipts: [],
+        sha256Hex: null,
+        shaStatus: 'checking',
+        ssotValid: true,
+      }),
+    )
+    assert.ok(checkingDialogHtml.includes('verifying SHA-256'))
+    assert.ok(!checkingDialogHtml.includes('0 Observed Node Leaks'))
+    assert.match(checkingDialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Combined MD/)
+    assert.match(checkingDialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Node SSOT JSON/)
+
+    // 3. P1-1A: When shaStatus === 'verified', RoutingReportDialog scopes badge to 0 Observed Node Leaks and enables BOTH exports
+    const verifiedDialogHtml = renderToStaticMarkup(
+      createElement(RoutingReportDialog, {
+        open: true,
+        onClose: () => {},
+        proof,
+        rawProofJson: raw,
+        browserReceipts: [],
+        sha256Hex: digest,
+        shaStatus: 'verified',
+        ssotValid: true,
+      }),
+    )
+    assert.ok(verifiedDialogHtml.includes('3/3 Flows Shielded, 0 Observed Node Leaks'))
+    assert.doesNotMatch(verifiedDialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Combined MD/)
+    assert.doesNotMatch(verifiedDialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Node SSOT JSON/)
+
+    // 4. P0-2: RoutingReportDialog with stale 8/8 matrix + newer 3/4 BSC error shows error banner and zero Verified chips
+    const { env } = createMockBrowserEnv()
+    const guard = installBrowserLeakGuard(env)
+    try {
+      const verifiedMatrix = await guard.probeMatrix(DEFAULT_PROBE_TARGETS)
+      env.fetch = (async () => new Response('leaked', { status: 200 })) as typeof fetch
+      const bscErr = await guard.probeTarget('https://bsc-rpc.publicnode.com/')
+      const supersededDialogHtml = renderToStaticMarkup(
+        createElement(RoutingReportDialog, {
+          open: true,
+          onClose: () => {},
+          proof,
+          rawProofJson: raw,
+          browserReceipts: guard.receipts(),
+          sha256Hex: digest,
+          shaStatus: 'verified',
+          ssotValid: true,
+          totalSessionBlocks: guard.totalSessionBlocks(),
+          matrixStatus: verifiedMatrix,
+          lastTargetReport: bscErr,
+        }),
+      )
+      assert.ok(supersededDialogHtml.includes('proof-banner-warn'))
+      assert.ok(supersededDialogHtml.includes('3/4 blocked'))
+      assert.ok(!supersededDialogHtml.includes('8/8 calls blocked'))
+      assert.ok(!supersededDialogHtml.includes('api-status-verified'))
+      assert.ok(supersededDialogHtml.includes('api-status-error'))
+    } finally {
+      guard.restore()
+    }
+
+    // 5. P1-1B: All 4 invalid SSOT mutations render fail-closed fallbacks with ZERO exceptions across App, Inspector, Dialog, Topology
+    const mutations: Array<{ name: string; build: () => unknown }> = [
+      {
+        name: 'missing DeFi flow',
+        build: () => {
+          const c = structuredClone(proof) as unknown as Record<string, unknown>
+          delete (c.flows as Record<string, unknown>).defi_quote_simulation
+          return c
+        },
+      },
+      {
+        name: 'missing Wallet Run 3 assets',
+        build: () => {
+          const c = structuredClone(proof) as unknown as {
+            flows: { wallet_metadata_shield: { samples: Array<{ result: Record<string, unknown> }> } }
+          }
+          delete c.flows.wallet_metadata_shield.samples[2].result.assets
+          return c
+        },
+      },
+      {
+        name: 'missing 1 Node bypass receipt',
+        build: () => {
+          const c = structuredClone(proof)
+          c.receipts = c.receipts.slice(0, 1)
+          return c
+        },
+      },
+      {
+        name: 'missing 1 Contract rpcRequest',
+        build: () => {
+          const c = structuredClone(proof)
+          c.flows.contract_safety_agent.samples[0].requests.pop()
+          return c
+        },
+      },
+    ]
+
+    for (const mut of mutations) {
+      const badProof = mut.build()
+      const appHtml = renderToStaticMarkup(
+        createElement(App, {
+          proofInput: badProof,
+          rawProofJson: JSON.stringify(badProof),
+        }),
+      )
+      assert.ok(
+        appHtml.includes('Saved Node Proof Rejected'),
+        `App must render fail-closed fallback for ${mut.name}`,
+      )
+
+      const inspectorHtml = renderToStaticMarkup(
+        createElement(PrivateInspector, {
+          proof: badProof as RoutingProof,
+          activeFlow: 'wallet_metadata_shield',
+          selectedRun: 2,
+          onSelectRun: () => {},
+          onTestBypassHost: async () => [],
+          onResetCustom: () => {},
+          sha256Hex: digest,
+          shaStatus: 'verified',
+          ssotValid: true,
+          browserReceiptCount: 0,
+        }),
+      )
+      assert.ok(
+        inspectorHtml.includes('SSOT validation failed'),
+        `PrivateInspector must short-circuit fail-closed for ${mut.name}`,
+      )
+
+      const dialogHtml = renderToStaticMarkup(
+        createElement(RoutingReportDialog, {
+          open: true,
+          onClose: () => {},
+          proof: badProof as RoutingProof,
+          rawProofJson: JSON.stringify(badProof),
+          browserReceipts: [],
+          sha256Hex: digest,
+          shaStatus: 'verified',
+          ssotValid: true,
+        }),
+      )
+      assert.ok(
+        dialogHtml.includes('failed structural validation'),
+        `RoutingReportDialog must short-circuit fail-closed for ${mut.name}`,
+      )
+      assert.match(dialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Combined MD/)
+      assert.match(dialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Node SSOT JSON/)
+
+      const topoHtml = renderToStaticMarkup(
+        createElement(MixnetTopology, {
+          proof: badProof as RoutingProof,
+          activeFlow: 'wallet_metadata_shield',
+          leakFlashKey: 0,
+          lastReceipt: null,
+          totalBlockedCount: 0,
+          ssotValid: true,
+          shaStatus: 'verified',
+        }),
+      )
+      assert.ok(
+        topoHtml.includes('Topology rendering halted'),
+        `MixnetTopology must short-circuit fail-closed for ${mut.name}`,
+      )
+    }
+  } finally {
+    await server.close()
+  }
 })

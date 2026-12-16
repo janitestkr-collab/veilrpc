@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { ActivityIcon, ChevronRightIcon, ShieldCheckIcon } from './components/Icons'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ActivityIcon, BanIcon, ChevronRightIcon, ShieldCheckIcon } from './components/Icons'
 import { MixnetTopology } from './components/MixnetTopology'
 import { PrivateInspector } from './components/PrivateInspector'
 import { RoutingReportDialog } from './components/RoutingReportDialog'
 import {
+  applySingleTargetProbeToMatrix,
   createInitialMatrixStatus,
   DEFAULT_PROBE_TARGETS,
   installBrowserLeakGuard,
@@ -17,8 +18,11 @@ import {
   deriveProofMetrics,
   EXPECTED_SSOT_SHA256,
   formatDecisionMs,
+  validateRoutingProof,
   type FlowKey,
+  type RoutingProof,
   type ShaVerification,
+  type SsotValidationResult,
 } from './engine/ssotFormatters'
 import {
   RAW_ROUTING_PROOF_JSON,
@@ -37,19 +41,53 @@ interface ProbeResult {
   summary: string
 }
 
-export function App() {
+export interface AppProps {
+  proofInput?: unknown
+  rawProofJson?: string
+  validation?: SsotValidationResult
+  initialShaVerification?: ShaVerification
+}
+
+function formatSingleTargetFailure(report: TargetLeakProbeReport): ProbeResult {
+  if (report.status === 'error') {
+    return {
+      tone: 'warn',
+      summary: `Browser guard check failed on ${report.targetHost}: ${report.errorCount} API check(s) failed (${report.blockedCount}/${report.totalChecks} blocked; prior matrix invalidated).`,
+    }
+  }
+  if (report.status === 'unsupported') {
+    return {
+      tone: 'warn',
+      summary: `Browser guard APIs unsupported on ${report.targetHost}: 0/${report.totalChecks} available (prior matrix invalidated).`,
+    }
+  }
+  return {
+    tone: 'warn',
+    summary: `Partial browser guard check on ${report.targetHost}: ${report.blockedCount}/${report.totalChecks} blocked, ${report.unsupportedCount} unsupported (prior matrix invalidated).`,
+  }
+}
+
+export function App({
+  proofInput = ROUTING_PROOF,
+  rawProofJson = RAW_ROUTING_PROOF_JSON,
+  validation,
+  initialShaVerification,
+}: AppProps = {}) {
   const [activeFlow, setActiveFlow] = useState<FlowKey>('wallet_metadata_shield')
   const [selectedRun, setSelectedRun] = useState<number>(2)
   const [reportOpen, setReportOpen] = useState<boolean>(false)
   const [leakFlashKey, setLeakFlashKey] = useState<number>(0)
   const [browserReceipts, setBrowserReceipts] = useState<BrowserLeakReceipt[]>([])
   const [totalSessionBlocks, setTotalSessionBlocks] = useState<number>(0)
-  const [shaVerification, setShaVerification] = useState<ShaVerification>({
-    status: 'checking',
-    digest: null,
-    expected: EXPECTED_SSOT_SHA256,
-    error: null,
-  })
+  const [shaVerification, setShaVerification] = useState<ShaVerification>(
+    () =>
+      initialShaVerification ?? {
+        status: 'checking',
+        digest: null,
+        expected: EXPECTED_SSOT_SHA256,
+        error: null,
+      },
+  )
   const [probeBusy, setProbeBusy] = useState<boolean>(false)
   const [probeResult, setProbeResult] = useState<ProbeResult | null>(null)
   const [matrixStatus, setMatrixStatus] = useState<MatrixProbeStatus>(() =>
@@ -59,7 +97,18 @@ export function App() {
   const [simulating, setSimulating] = useState<boolean>(false)
 
   const guardRef = useRef<BrowserGuardHandle | null>(null)
-  const proofMetrics = deriveProofMetrics(ROUTING_PROOF)
+
+  const proofValidation = useMemo<SsotValidationResult>(() => {
+    if (validation && !validation.ok) return validation
+    if (proofInput === ROUTING_PROOF && !validation) return ROUTING_PROOF_VALIDATION
+    return validateRoutingProof(proofInput)
+  }, [proofInput, validation])
+
+  // P1-1B: Short-circuit BEFORE deriveProofMetrics when SSOT fails validation
+  const proofMetrics = useMemo(
+    () => (proofValidation.ok ? deriveProofMetrics(proofInput as RoutingProof) : null),
+    [proofInput, proofValidation.ok],
+  )
 
   useEffect(() => {
     const guard = installBrowserLeakGuard(window)
@@ -76,8 +125,9 @@ export function App() {
   }, [])
 
   useEffect(() => {
+    if (initialShaVerification) return
     let active = true
-    computeSha256Hex(RAW_ROUTING_PROOF_JSON)
+    computeSha256Hex(rawProofJson)
       .then((digest) => {
         if (!active) return
         if (digest === EXPECTED_SSOT_SHA256) {
@@ -108,7 +158,7 @@ export function App() {
     return () => {
       active = false
     }
-  }, [])
+  }, [initialShaVerification, rawProofJson])
 
   const handleSimulateLeak = useCallback(async () => {
     const guard = guardRef.current
@@ -121,18 +171,18 @@ export function App() {
           : 'https://bsc-rpc.publicnode.com/'
       const report = await guard.probeTarget(targetUrl)
       setLastTargetReport(report)
+      setMatrixStatus((prev) => applySingleTargetProbeToMatrix(prev, report))
       setBrowserReceipts(guard.receipts())
       setTotalSessionBlocks(guard.totalSessionBlocks())
       if (report.blockedCount > 0) {
         setLeakFlashKey((k) => k + 1)
       }
-      if (report.status === 'error') {
-        setProbeResult({
-          tone: 'warn',
-          summary: `Browser guard simulation error on ${report.targetHost}: ${report.errorCount} API check(s) failed (${report.blockedCount}/${report.totalChecks} blocked).`,
-        })
+      if (report.status !== 'verified') {
+        setProbeResult(formatSingleTargetFailure(report))
       }
     } catch (err: unknown) {
+      setMatrixStatus(createInitialMatrixStatus(DEFAULT_PROBE_TARGETS.length))
+      setLastTargetReport(null)
       setProbeResult({
         tone: 'warn',
         summary: `Browser leak simulation failed: ${err instanceof Error ? err.message : 'unknown error'}.`,
@@ -150,10 +200,14 @@ export function App() {
     guard.addBlockedHost(url)
     const report = await guard.probeTarget(url)
     setLastTargetReport(report)
+    setMatrixStatus((prev) => applySingleTargetProbeToMatrix(prev, report))
     setBrowserReceipts(guard.receipts())
     setTotalSessionBlocks(guard.totalSessionBlocks())
     if (report.blockedCount > 0) {
       setLeakFlashKey((k) => k + 1)
+    }
+    if (report.status !== 'verified') {
+      setProbeResult(formatSingleTargetFailure(report))
     }
     return report
   }, [])
@@ -175,8 +229,9 @@ export function App() {
     const guard = guardRef.current
     if (!guard || probeBusy) return
     setProbeBusy(true)
-    // Always clear any prior passing result before executing a fresh check
+    // Always clear any prior passing or single-target result before executing a fresh check
     setProbeResult(null)
+    setLastTargetReport(null)
     setMatrixStatus(createInitialMatrixStatus(DEFAULT_PROBE_TARGETS.length))
 
     try {
@@ -190,7 +245,7 @@ export function App() {
 
       let nextSha: ShaVerification
       try {
-        const liveSha = await computeSha256Hex(RAW_ROUTING_PROOF_JSON)
+        const liveSha = await computeSha256Hex(rawProofJson)
         nextSha =
           liveSha === EXPECTED_SSOT_SHA256
             ? { status: 'verified', digest: liveSha, expected: EXPECTED_SSOT_SHA256, error: null }
@@ -219,7 +274,7 @@ export function App() {
           : nextSha.status === 'mismatch'
             ? 'SSOT SHA-256 MISMATCH'
             : 'SSOT SHA-256 computation error'
-      const ssotOk = ROUTING_PROOF_VALIDATION.ok && proofMetrics.isCompletePass
+      const ssotOk = proofValidation.ok && Boolean(proofMetrics?.isCompletePass)
 
       if (matrix.overall === 'verified' && nextSha.status === 'verified' && ssotOk) {
         setProbeResult({
@@ -255,18 +310,57 @@ export function App() {
     } finally {
       setProbeBusy(false)
     }
-  }, [probeBusy, proofMetrics.isCompletePass])
+  }, [probeBusy, proofMetrics, proofValidation.ok, rawProofJson])
 
+  // Fail-closed fallback when SSOT fails core-parity structural validation
+  if (!proofValidation.ok || !proofMetrics) {
+    return (
+      <div className="app-shell">
+        <header className="studio-topbar">
+          <div className="topbar-inner">
+            <div className="brand-lockup">
+              <ShieldCheckIcon className="brand-icon" />
+              <span className="brand-name">VeilRPC</span>
+            </div>
+          </div>
+        </header>
+        <main className="studio-main">
+          <section
+            className="invalid-ssot-card"
+            role="alert"
+            aria-label="Invalid saved Node SSOT proof"
+          >
+            <div className="inspector-status-banner inspector-status-banner-warn">
+              <BanIcon className="status-icon" />
+              <span>Fail-closed: saved Node SSOT proof failed structural validation.</span>
+            </div>
+            <h1 className="invalid-ssot-title">Saved Node Proof Rejected</h1>
+            <p className="invalid-ssot-copy">
+              Topology metrics, inspector rendering, and verified report exports are halted because the loaded routing proof does not satisfy core audit schema invariants.
+            </p>
+            <ul className="invalid-ssot-list">
+              {proofValidation.issues.map((issue, idx) => (
+                <li key={`${idx}-${issue}`}>{issue}</li>
+              ))}
+            </ul>
+          </section>
+        </main>
+      </div>
+    )
+  }
+
+  const validProof = proofInput as RoutingProof
   const lastReceipt = browserReceipts[0] ?? null
-  const totalBlockedCount = ROUTING_PROOF.receipts.length + totalSessionBlocks
+  const totalBlockedCount = validProof.receipts.length + totalSessionBlocks
 
-  const hintText = !ROUTING_PROOF_VALIDATION.ok
-    ? 'Saved Node SSOT failed structural validation. Review report details before trusting metrics.'
-    : shaVerification.status === 'mismatch'
-      ? 'Saved Node SSOT SHA-256 mismatch detected in browser. Verified status is disabled.'
-      : shaVerification.status === 'error'
-        ? 'Browser SHA-256 verification could not run in this environment.'
-        : `Inspecting saved Node audit run (${ROUTING_PROOF.timestamp.slice(0, 10)}, ${ROUTING_PROOF.verdict}). Run the local browser guard & SHA-256 file check.`
+  const hintText =
+    shaVerification.status === 'checking'
+      ? 'Verifying saved Node SSOT SHA-256 digest in browser...'
+      : shaVerification.status === 'mismatch'
+        ? 'Saved Node SSOT SHA-256 mismatch detected in browser. Verified status is disabled.'
+        : shaVerification.status === 'error'
+          ? 'Browser SHA-256 verification could not run in this environment.'
+          : `Inspecting saved Node audit run (${validProof.timestamp.slice(0, 10)}, ${validProof.verdict}). Run the local browser guard & SHA-256 file check.`
 
   return (
     <div className="app-shell">
@@ -326,12 +420,12 @@ export function App() {
             </div>
 
             <MixnetTopology
-              proof={ROUTING_PROOF}
+              proof={validProof}
               activeFlow={activeFlow}
               leakFlashKey={leakFlashKey}
               lastReceipt={lastReceipt}
               totalBlockedCount={totalBlockedCount}
-              ssotValid={ROUTING_PROOF_VALIDATION.ok}
+              ssotValid={proofValidation.ok}
               shaStatus={shaVerification.status}
             />
 
@@ -356,7 +450,7 @@ export function App() {
           </section>
 
           <PrivateInspector
-            proof={ROUTING_PROOF}
+            proof={validProof}
             activeFlow={activeFlow}
             selectedRun={selectedRun}
             onSelectRun={setSelectedRun}
@@ -364,7 +458,7 @@ export function App() {
             onResetCustom={handleResetCustom}
             sha256Hex={shaVerification.digest}
             shaStatus={shaVerification.status}
-            ssotValid={ROUTING_PROOF_VALIDATION.ok}
+            ssotValid={proofValidation.ok}
             browserReceiptCount={browserReceipts.length}
             totalSessionBlocks={totalSessionBlocks}
           />
@@ -374,12 +468,12 @@ export function App() {
       <RoutingReportDialog
         open={reportOpen}
         onClose={() => setReportOpen(false)}
-        proof={ROUTING_PROOF}
-        rawProofJson={RAW_ROUTING_PROOF_JSON}
+        proof={validProof}
+        rawProofJson={rawProofJson}
         browserReceipts={browserReceipts}
         sha256Hex={shaVerification.digest}
         shaStatus={shaVerification.status}
-        ssotValid={ROUTING_PROOF_VALIDATION.ok}
+        ssotValid={proofValidation.ok}
         totalSessionBlocks={totalSessionBlocks}
         matrixStatus={matrixStatus}
         lastTargetReport={lastTargetReport}

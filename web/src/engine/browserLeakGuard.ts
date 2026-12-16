@@ -79,7 +79,9 @@ export const DEFAULT_PROBE_TARGETS = Object.freeze([
   'https://opbnb-mainnet-rpc.bnbchain.org/',
 ] as const)
 
-export function createInitialMatrixStatus(targetCount = DEFAULT_PROBE_TARGETS.length): MatrixProbeStatus {
+export function createInitialMatrixStatus(
+  targetCount: number = DEFAULT_PROBE_TARGETS.length,
+): MatrixProbeStatus {
   return {
     overall: 'not_run',
     targets: [],
@@ -95,6 +97,18 @@ export function createInitialMatrixStatus(targetCount = DEFAULT_PROBE_TARGETS.le
       EventSource: 'not_run',
     },
   }
+}
+
+export function applySingleTargetProbeToMatrix(
+  priorMatrix: MatrixProbeStatus,
+  report: TargetLeakProbeReport,
+): MatrixProbeStatus {
+  if (report.status === 'verified') {
+    return priorMatrix
+  }
+  const targetCount =
+    priorMatrix.targets.length > 0 ? priorMatrix.targets.length : DEFAULT_PROBE_TARGETS.length
+  return createInitialMatrixStatus(targetCount)
 }
 
 export function normalizeHost(raw: string): string {

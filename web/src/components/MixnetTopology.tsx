@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { BanIcon, ShieldCheckIcon } from './Icons'
 import type { BrowserLeakReceipt } from '../engine/browserLeakGuard'
 import {
@@ -5,6 +6,7 @@ import {
   formatDecisionMs,
   formatMs,
   shortHex,
+  validateRoutingProof,
   type FlowKey,
   type RoutingProof,
   type ShaStatus,
@@ -63,7 +65,27 @@ export function MixnetTopology({
   ssotValid = true,
   shaStatus = 'verified',
 }: MixnetTopologyProps) {
-  const metrics = deriveProofMetrics(proof)
+  const proofValidation = useMemo(
+    () => (ssotValid ? validateRoutingProof(proof) : { ok: false, issues: ['SSOT validation failed'] }),
+    [proof, ssotValid],
+  )
+  const isProofValid = ssotValid && proofValidation.ok
+  const metrics = useMemo(
+    () => (isProofValid ? deriveProofMetrics(proof) : null),
+    [isProofValid, proof],
+  )
+
+  if (!isProofValid || !metrics) {
+    return (
+      <div className="topology-block">
+        <div className="inspector-status-banner inspector-status-banner-warn" role="alert">
+          <BanIcon className="status-icon" />
+          <span>Saved Node SSOT proof failed structural validation. Topology rendering halted.</span>
+        </div>
+      </div>
+    )
+  }
+
   const flowSummary = proof.flows[activeFlow]
   const flowNetworks = metrics.flowStats[activeFlow]?.networks ?? []
   const rpcMeta = getRpcDestinationMeta(activeFlow, flowNetworks)
@@ -71,23 +93,26 @@ export function MixnetTopology({
   const nymHash = proof.ip ? shortHex(proof.ip.viaNym, 8, 5) : 'unrecorded'
   const leakActive = leakFlashKey > 0
 
-  const integrityTrusted =
-    ssotValid &&
+  const integrityVerified =
+    isProofValid &&
+    proof.verdict === 'PASS' &&
     metrics.isCompletePass &&
-    shaStatus !== 'mismatch' &&
-    shaStatus !== 'error'
+    shaStatus === 'verified'
 
-  const integrityFullyVerified = integrityTrusted && shaStatus === 'verified'
+  const isCheckingDigest =
+    isProofValid &&
+    proof.verdict === 'PASS' &&
+    metrics.isCompletePass &&
+    shaStatus === 'checking'
 
-  const shieldedTag = !ssotValid
-    ? 'Invalid SSOT'
-    : shaStatus === 'mismatch'
+  const shieldedTag =
+    shaStatus === 'mismatch'
       ? 'Digest Mismatch'
       : shaStatus === 'error'
         ? 'Hash Error'
-        : !metrics.isCompletePass
+        : !metrics.isCompletePass || proof.verdict !== 'PASS'
           ? `${proof.verdict}`
-          : integrityFullyVerified
+          : integrityVerified
             ? '0 Observed RPC Leaks'
             : 'Checking Digest'
 
@@ -169,7 +194,7 @@ export function MixnetTopology({
             <text x="38" y="33" className="svg-node-title">Node Audit</text>
             <text x="38" y="49" className="svg-node-title">viem Client</text>
             <text x="38" y="69" className="svg-node-meta">
-              {integrityTrusted ? 'Saved Node run' : 'Unverified run'}
+              {integrityVerified ? 'Saved Node run' : isCheckingDigest ? 'Checking digest' : 'Unverified run'}
             </text>
           </g>
 
@@ -261,9 +286,11 @@ export function MixnetTopology({
         </div>
         <div
           className={
-            integrityTrusted && metrics.ipDifferent
+            integrityVerified && metrics.ipDifferent
               ? 'delta-pill delta-pill-shielded'
-              : 'delta-pill delta-pill-exposed'
+              : isCheckingDigest && metrics.ipDifferent
+                ? 'delta-pill delta-pill-neutral'
+                : 'delta-pill delta-pill-exposed'
           }
         >
           <ShieldCheckIcon className="pill-icon" />

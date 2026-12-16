@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ActivityIcon,
   BanIcon,
   CheckCircleIcon,
   ChevronRightIcon,
@@ -21,6 +22,8 @@ import {
   EXPECTED_SSOT_SHA256,
   formatDecisionMs,
   formatMs,
+  resolveBrowserGuardDisplay,
+  validateRoutingProof,
   type RoutingProof,
   type ShaStatus,
 } from '../engine/ssotFormatters'
@@ -83,7 +86,15 @@ export function RoutingReportDialog({
   const dialogRef = useRef<HTMLDialogElement | null>(null)
   const [downloadNote, setDownloadNote] = useState<string | null>(null)
 
-  const metrics = deriveProofMetrics(proof)
+  const proofValidation = useMemo(
+    () => (ssotValid ? validateRoutingProof(proof) : { ok: false, issues: ['SSOT validation failed'] }),
+    [proof, ssotValid],
+  )
+  const isProofValid = ssotValid && proofValidation.ok
+  const metrics = useMemo(
+    () => (isProofValid ? deriveProofMetrics(proof) : null),
+    [isProofValid, proof],
+  )
   const resolvedShaStatus: ShaStatus =
     shaStatus ??
     (sha256Hex === null
@@ -137,6 +148,97 @@ export function RoutingReportDialog({
     }
   }, [onClose])
 
+  const integrityVerified = Boolean(
+    isProofValid &&
+      metrics &&
+      proof.verdict === 'PASS' &&
+      metrics.isCompletePass &&
+      resolvedShaStatus === 'verified',
+  )
+  const isCheckingDigest = Boolean(
+    isProofValid &&
+      metrics &&
+      proof.verdict === 'PASS' &&
+      metrics.isCompletePass &&
+      resolvedShaStatus === 'checking',
+  )
+  const canExportVerified = integrityVerified
+
+  const guardDisplay = resolveBrowserGuardDisplay(effectiveMatrix, lastTargetReport)
+  const perApiDisplay = guardDisplay.apiStates
+  const browserBannerTone = guardDisplay.bannerTone
+  const browserBannerText = guardDisplay.bannerText
+
+  const handleExportMd = () => {
+    if (!canExportVerified || !isProofValid) return
+    const md = buildRoutingReportMarkdown(proof, browserReceipts, sha256Hex, {
+      totalSessionBlocks: sessionBlocks,
+      shaStatus: resolvedShaStatus,
+      matrixStatus: effectiveMatrix,
+      lastTargetReport,
+    })
+    const size = triggerDownload('ROUTING_REPORT.md', md, 'text/markdown;charset=utf-8')
+    setDownloadNote(`Prepared ROUTING_REPORT.md (combined Node + browser, ${size.toLocaleString('en-US')} B)`)
+  }
+
+  const handleExportJson = () => {
+    if (!canExportVerified || !isProofValid) return
+    const size = triggerDownload('routing_proof.json', rawProofJson, 'application/json;charset=utf-8')
+    setDownloadNote(`Prepared routing_proof.json (verbatim Node SSOT, ${size.toLocaleString('en-US')} B)`)
+  }
+
+  if (!isProofValid || !metrics) {
+    return (
+      <dialog
+        ref={dialogRef}
+        className="report-dialog"
+        aria-labelledby="routing-report-title"
+        {...({ closedby: 'any' } as Record<string, string>)}
+      >
+        <div className="report-sheet">
+          <div className="report-top">
+            <div className="report-brand-row">
+              <ShieldCheckIcon className="brand-icon-sm" />
+              <span className="report-brand-name">VeilRPC</span>
+            </div>
+            <button
+              type="button"
+              className="dialog-close-btn"
+              onClick={() => dialogRef.current?.close()}
+              aria-label="Close routing report"
+            >
+              <CloseIcon className="close-icon" />
+            </button>
+          </div>
+          <h2 id="routing-report-title" className="report-heading">
+            Saved Node Audit &amp; Browser Guard Report
+          </h2>
+          <div className="proof-banner proof-banner-warn" role="alert">
+            <BanIcon className="banner-icon" />
+            <span>Fail-closed: saved Node SSOT proof failed structural validation.</span>
+          </div>
+          <ul className="invalid-ssot-list">
+            {proofValidation.issues.map((issue, idx) => (
+              <li key={`${idx}-${issue}`}>{issue}</li>
+            ))}
+          </ul>
+          <div className="report-actions">
+            <button type="button" className="btn-dark" onClick={handleExportMd} disabled>
+              <DownloadIcon className="btn-icon" />
+              <span>Export Combined MD</span>
+            </button>
+            <button type="button" className="btn-secondary" onClick={handleExportJson} disabled>
+              <span>Export Node SSOT JSON</span>
+            </button>
+            <span className="download-note download-note-warn" role="status">
+              Verified exports paused until SSOT integrity and PASS verdict succeed.
+            </span>
+          </div>
+        </div>
+      </dialog>
+    )
+  }
+
   const maxLatencyMs = Math.max(
     proof.ip?.viaNymMs ?? 0,
     proof.flows.wallet_metadata_shield.p95Ms ?? 0,
@@ -148,87 +250,6 @@ export function RoutingReportDialog({
   const scale = (ms: number | null | undefined) => {
     if (!ms || ms <= 0) return 0
     return Math.min(1, Math.max(0.02, ms / maxLatencyMs))
-  }
-
-  const integrityVerified =
-    ssotValid && metrics.isCompletePass && resolvedShaStatus === 'verified'
-  const canExportVerified =
-    ssotValid &&
-    metrics.isCompletePass &&
-    resolvedShaStatus !== 'mismatch' &&
-    resolvedShaStatus !== 'error'
-
-  // Determine per-API display states honestly from actual execution
-  const perApiDisplay: Record<
-    (typeof ALL_EGRESS_APIS)[number],
-    AggregatedGuardStatus
-  > = {
-    fetch: 'not_run',
-    XHR: 'not_run',
-    sendBeacon: 'not_run',
-    EventSource: 'not_run',
-  }
-
-  let browserBannerTone: 'emerald' | 'neutral' | 'warn' = 'neutral'
-  let browserBannerText = `Browser egress guard: Not Run yet in this session (0/${effectiveMatrix.totalChecks} matrix checks)`
-
-  if (effectiveMatrix.overall !== 'not_run') {
-    for (const api of ALL_EGRESS_APIS) {
-      perApiDisplay[api] = effectiveMatrix.apiStates[api]
-    }
-    if (effectiveMatrix.overall === 'verified') {
-      browserBannerTone = 'emerald'
-      browserBannerText = `Browser guard matrix verified: ${effectiveMatrix.blockedCalls}/${effectiveMatrix.totalChecks} calls blocked across ${effectiveMatrix.targets.length} RPC hosts`
-    } else if (effectiveMatrix.overall === 'partial') {
-      browserBannerTone = 'warn'
-      browserBannerText = `Partial browser guard check: ${effectiveMatrix.blockedCalls}/${effectiveMatrix.totalChecks} blocked, ${effectiveMatrix.unsupportedCalls} unsupported`
-    } else if (effectiveMatrix.overall === 'unsupported') {
-      browserBannerTone = 'warn'
-      browserBannerText = `Browser guard unsupported in this runtime: 0/${effectiveMatrix.totalChecks} APIs available`
-    } else {
-      browserBannerTone = 'warn'
-      browserBannerText = `Browser guard check error: ${effectiveMatrix.errorCalls} failure(s), ${effectiveMatrix.blockedCalls}/${effectiveMatrix.totalChecks} blocked`
-    }
-  } else if (lastTargetReport) {
-    for (const api of ALL_EGRESS_APIS) {
-      const outcome = lastTargetReport.outcomes.find((o) => o.api === api)
-      if (!outcome) {
-        perApiDisplay[api] = 'not_run'
-      } else if (outcome.status === 'blocked') {
-        perApiDisplay[api] = 'partial'
-      } else if (outcome.status === 'unsupported') {
-        perApiDisplay[api] = 'unsupported'
-      } else {
-        perApiDisplay[api] = 'error'
-      }
-    }
-    if (lastTargetReport.status === 'error') {
-      browserBannerTone = 'warn'
-      browserBannerText = `Single-host browser guard error on ${lastTargetReport.targetHost}: ${lastTargetReport.errorCount} failure(s)`
-    } else if (lastTargetReport.status === 'unsupported') {
-      browserBannerTone = 'warn'
-      browserBannerText = `Single-host browser guard unsupported on ${lastTargetReport.targetHost}: 0/${lastTargetReport.totalChecks} APIs available`
-    } else {
-      browserBannerTone = 'neutral'
-      browserBannerText = `Partial browser check (${lastTargetReport.blockedCount}/${lastTargetReport.totalChecks} blocked on ${lastTargetReport.targetHost}; run 2-host check for 8/8 matrix)`
-    }
-  }
-
-  const handleExportMd = () => {
-    if (!canExportVerified) return
-    const md = buildRoutingReportMarkdown(proof, browserReceipts, sha256Hex, {
-      totalSessionBlocks: sessionBlocks,
-      shaStatus: resolvedShaStatus,
-      matrixStatus: effectiveMatrix,
-    })
-    const size = triggerDownload('ROUTING_REPORT.md', md, 'text/markdown;charset=utf-8')
-    setDownloadNote(`Prepared ROUTING_REPORT.md (combined Node + browser, ${size.toLocaleString('en-US')} B)`)
-  }
-
-  const handleExportJson = () => {
-    if (!canExportVerified) return
-    const size = triggerDownload('routing_proof.json', rawProofJson, 'application/json;charset=utf-8')
-    setDownloadNote(`Prepared routing_proof.json (verbatim Node SSOT, ${size.toLocaleString('en-US')} B)`)
   }
 
   const flowBars = [
@@ -299,18 +320,24 @@ export function RoutingReportDialog({
             className={
               integrityVerified
                 ? 'kpi-pill kpi-pill-emerald'
-                : 'kpi-pill kpi-pill-warn'
+                : isCheckingDigest
+                  ? 'kpi-pill'
+                  : 'kpi-pill kpi-pill-warn'
             }
           >
             {integrityVerified ? (
               <CheckCircleIcon className="kpi-icon" />
+            ) : isCheckingDigest ? (
+              <ActivityIcon className="kpi-icon" />
             ) : (
               <BanIcon className="kpi-icon" />
             )}
             <span>
               {integrityVerified
-                ? `${metrics.completedFlows}/${metrics.totalFlows} Flows Shielded, ${metrics.unexpectedSockets.length} Leaks`
-                : `${metrics.completedFlows}/${metrics.totalFlows} Flows (${proof.verdict}, ${shaStatusLabel})`}
+                ? `${metrics.completedFlows}/${metrics.totalFlows} Flows Shielded, ${metrics.unexpectedSockets.length} Observed Node Leaks`
+                : isCheckingDigest
+                  ? `${metrics.completedFlows}/${metrics.totalFlows} Flows (verifying SHA-256)`
+                  : `${metrics.completedFlows}/${metrics.totalFlows} Flows (${proof.verdict}, ${shaStatusLabel})`}
             </span>
           </span>
           <span className="kpi-pill">
@@ -509,8 +536,17 @@ export function RoutingReportDialog({
             <span>Export Node SSOT JSON</span>
           </button>
           {!canExportVerified && (
-            <span className="download-note download-note-warn" role="status">
-              Verified exports paused until SSOT integrity and PASS verdict succeed.
+            <span
+              className={
+                isCheckingDigest
+                  ? 'download-note download-note-neutral'
+                  : 'download-note download-note-warn'
+              }
+              role="status"
+            >
+              {isCheckingDigest
+                ? 'Verifying SSOT SHA-256 in browser before enabling verified exports.'
+                : 'Verified exports paused until SSOT integrity and PASS verdict succeed.'}
             </span>
           )}
           {canExportVerified && downloadNote && (

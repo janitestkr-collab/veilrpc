@@ -307,7 +307,7 @@ async function main() {
       const chips = [...(d?.querySelectorAll('.api-status-chip') || [])].map(c => c.textContent?.trim());
       return {
         open: Boolean(d?.open),
-        hasShielded: txt.includes('3/3 Flows Shielded, 0 Leaks'),
+        hasShielded: txt.includes('3/3 Flows Shielded, 0 Observed Node Leaks'),
         hasSingleRunIp: txt.includes('455 ms clearnet') && txt.includes('7,551 ms Nym (single run)'),
         hasMatrixVerified: txt.includes('Browser guard matrix verified: 8/8 calls blocked'),
         hasNodeReceipt: txt.includes('bsc-rpc.publicnode.com'),
