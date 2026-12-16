@@ -1,0 +1,18 @@
+# Dependencies & caches
+node_modules/
+.npm-cache/
+.tmp/
+tmp/
+
+# Build & local previews
+dist/
+web/dist/
+core/dist/
+preview-*.png
+design-mockups/
+
+# Secrets
+.env
+.env.*
+*.key
+*.pem

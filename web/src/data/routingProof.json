@@ -1,0 +1,850 @@
+{
+  "version": 1,
+  "node": "v24.18.0",
+  "timestamp": "2026-12-16T07:13:28.615Z",
+  "setupMs": 12389.509300000002,
+  "setupError": null,
+  "targetRuns": 3,
+  "ip": {
+    "host": "api.ipify.org",
+    "direct": "3bfaf2d039e3a05ea4e51699edea0e309c7ad5aff3eee8e03990f2f86b44d218",
+    "viaNym": "b33fa48f68ae583c5d8faa2c8a1bc2d2667bc1a77aba64c43d5774cb1cd4796d",
+    "different": true,
+    "directMs": 455.22780000000785,
+    "viaNymMs": 7551.4179,
+    "deltaMs": 7096.1900999999925
+  },
+  "errors": [],
+  "ledger": [
+    {
+      "route": "clearnet",
+      "kind": "directory",
+      "destination": "validator.nymtech.net",
+      "reason": "Discover network topology and exits before a tunnel exists"
+    },
+    {
+      "route": "clearnet",
+      "kind": "gateway",
+      "destination": "Observed Nym entry WebSocket during isolated setup",
+      "reason": "Transport encrypted packets to the entry gateway"
+    },
+    {
+      "route": "clearnet",
+      "kind": "baseline",
+      "destination": "api.ipify.org, checkip.amazonaws.com, icanhazip.com",
+      "reason": "IP comparison only, after shielded requests"
+    },
+    {
+      "route": "mixnet",
+      "kind": "echo",
+      "destination": "api.ipify.org, checkip.amazonaws.com, icanhazip.com",
+      "reason": "Observe the exit IP"
+    },
+    {
+      "route": "mixnet",
+      "kind": "rpc",
+      "destination": "https://bsc-rpc.publicnode.com",
+      "reason": "bsc read-only JSON-RPC"
+    },
+    {
+      "route": "mixnet",
+      "kind": "rpc",
+      "destination": "https://opbnb-mainnet-rpc.bnbchain.org",
+      "reason": "opbnb read-only JSON-RPC"
+    }
+  ],
+  "receipts": [
+    {
+      "event": "bypass-blocked",
+      "host": "bsc-rpc.publicnode.com",
+      "decisionMs": 0.05580000000009022
+    },
+    {
+      "event": "bypass-blocked",
+      "host": "opbnb-mainnet-rpc.bnbchain.org",
+      "decisionMs": 0.01669999999967331
+    }
+  ],
+  "sockets": [
+    {
+      "phase": "setup",
+      "host": "validator.nymtech.net",
+      "port": 443,
+      "kind": "directory"
+    },
+    {
+      "phase": "setup",
+      "host": "ecuador.nymgateway.com",
+      "port": 9001,
+      "kind": "gateway"
+    },
+    {
+      "phase": "setup",
+      "host": "validator.nymtech.net",
+      "port": 443,
+      "kind": "directory"
+    },
+    {
+      "phase": "setup",
+      "host": "validator.nymtech.net",
+      "port": 443,
+      "kind": "directory"
+    },
+    {
+      "phase": "setup",
+      "host": "ecuador.nymgateway.com",
+      "port": 9001,
+      "kind": "gateway"
+    },
+    {
+      "phase": "baseline",
+      "host": "api.ipify.org",
+      "port": 443,
+      "kind": "baseline"
+    }
+  ],
+  "flows": {
+    "wallet_metadata_shield": {
+      "samples": [
+        {
+          "elapsedMs": 13071.352499999997,
+          "error": null,
+          "result": {
+            "owner": "0x8894e0a0c962cb723c1976a4421c95949be2d4e3",
+            "spender": "0x10ed43c718714eb63d5aa57b78b54704e256024e",
+            "blockNumber": "139639399",
+            "nativeWei": "3099209610589695998",
+            "assets": [
+              {
+                "symbol": "WBNB",
+                "address": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+                "balance": "3198226332405053903",
+                "allowance": "0",
+                "risk": "none"
+              },
+              {
+                "symbol": "USDT",
+                "address": "0x55d398326f99059ff775485246999027b3197955",
+                "balance": "5362450557441853140592",
+                "allowance": "0",
+                "risk": "none"
+              },
+              {
+                "symbol": "USDC",
+                "address": "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d",
+                "balance": "1372168881164804109906",
+                "allowance": "0",
+                "risk": "none"
+              },
+              {
+                "symbol": "CAKE",
+                "address": "0x0e09fabb73bd3ade0a17ecc321fd13a19e81ce82",
+                "balance": "3000072739744655905",
+                "allowance": "0",
+                "risk": "none"
+              }
+            ]
+          },
+          "requests": [
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_chainId",
+                "eth_blockNumber"
+              ],
+              "elapsedMs": 9604.257800000003,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_getBalance",
+                "eth_call",
+                "eth_call",
+                "eth_call",
+                "eth_call",
+                "eth_call",
+                "eth_call",
+                "eth_call",
+                "eth_call"
+              ],
+              "elapsedMs": 3460.5398999999998,
+              "status": 200,
+              "ok": true
+            }
+          ]
+        },
+        {
+          "elapsedMs": 8408.7552,
+          "error": null,
+          "result": {
+            "owner": "0x8894e0a0c962cb723c1976a4421c95949be2d4e3",
+            "spender": "0x10ed43c718714eb63d5aa57b78b54704e256024e",
+            "blockNumber": "139639412",
+            "nativeWei": "3099209610589695998",
+            "assets": [
+              {
+                "symbol": "WBNB",
+                "address": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+                "balance": "3198226332405053903",
+                "allowance": "0",
+                "risk": "none"
+              },
+              {
+                "symbol": "USDT",
+                "address": "0x55d398326f99059ff775485246999027b3197955",
+                "balance": "5362450557441853140592",
+                "allowance": "0",
+                "risk": "none"
+              },
+              {
+                "symbol": "USDC",
+                "address": "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d",
+                "balance": "1372168881164804109906",
+                "allowance": "0",
+                "risk": "none"
+              },
+              {
+                "symbol": "CAKE",
+                "address": "0x0e09fabb73bd3ade0a17ecc321fd13a19e81ce82",
+                "balance": "3000072739744655905",
+                "allowance": "0",
+                "risk": "none"
+              }
+            ]
+          },
+          "requests": [
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_chainId",
+                "eth_blockNumber"
+              ],
+              "elapsedMs": 2699.0020000000004,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_getBalance",
+                "eth_call",
+                "eth_call",
+                "eth_call",
+                "eth_call",
+                "eth_call",
+                "eth_call",
+                "eth_call",
+                "eth_call"
+              ],
+              "elapsedMs": 5708.496700000003,
+              "status": 200,
+              "ok": true
+            }
+          ]
+        },
+        {
+          "elapsedMs": 6104.857300000003,
+          "error": null,
+          "result": {
+            "owner": "0x8894e0a0c962cb723c1976a4421c95949be2d4e3",
+            "spender": "0x10ed43c718714eb63d5aa57b78b54704e256024e",
+            "blockNumber": "139639432",
+            "nativeWei": "3099209610589695998",
+            "assets": [
+              {
+                "symbol": "WBNB",
+                "address": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+                "balance": "3198226332405053903",
+                "allowance": "0",
+                "risk": "none"
+              },
+              {
+                "symbol": "USDT",
+                "address": "0x55d398326f99059ff775485246999027b3197955",
+                "balance": "5362450557441853140592",
+                "allowance": "0",
+                "risk": "none"
+              },
+              {
+                "symbol": "USDC",
+                "address": "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d",
+                "balance": "1372168881164804109906",
+                "allowance": "0",
+                "risk": "none"
+              },
+              {
+                "symbol": "CAKE",
+                "address": "0x0e09fabb73bd3ade0a17ecc321fd13a19e81ce82",
+                "balance": "3000072739744655905",
+                "allowance": "0",
+                "risk": "none"
+              }
+            ]
+          },
+          "requests": [
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_chainId",
+                "eth_blockNumber"
+              ],
+              "elapsedMs": 1356.7793999999994,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_getBalance",
+                "eth_call",
+                "eth_call",
+                "eth_call",
+                "eth_call",
+                "eth_call",
+                "eth_call",
+                "eth_call",
+                "eth_call"
+              ],
+              "elapsedMs": 4746.942000000003,
+              "status": 200,
+              "ok": true
+            }
+          ]
+        }
+      ],
+      "p50Ms": 8408.7552,
+      "p95Ms": 13071.352499999997,
+      "deltaMs": 4662.597299999998,
+      "directRpcMs": null
+    },
+    "defi_quote_simulation": {
+      "samples": [
+        {
+          "elapsedMs": 3430.608500000002,
+          "error": null,
+          "result": {
+            "pair": "0x16b9a82891338f9bA80E2D6970FddA79D1eb0daE",
+            "blockNumber": "139639444",
+            "reserveUSDT": "6554553470746437859844433",
+            "reserveWBNB": "15279183171564475229809",
+            "updatedAt": 1797405248,
+            "quoteGasAtLatest": "32273",
+            "typedData": {
+              "domain": {
+                "name": "VeilRPC read-only preview",
+                "version": "1",
+                "chainId": 56
+              },
+              "primaryType": "QuotePreview",
+              "types": {
+                "QuotePreview": [
+                  {
+                    "name": "router",
+                    "type": "address"
+                  },
+                  {
+                    "name": "tokenIn",
+                    "type": "address"
+                  },
+                  {
+                    "name": "tokenOut",
+                    "type": "address"
+                  },
+                  {
+                    "name": "amountIn",
+                    "type": "uint256"
+                  },
+                  {
+                    "name": "amountOut",
+                    "type": "uint256"
+                  },
+                  {
+                    "name": "blockNumber",
+                    "type": "uint256"
+                  }
+                ]
+              },
+              "message": {
+                "router": "0x10ed43c718714eb63d5aa57b78b54704e256024e",
+                "tokenIn": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+                "tokenOut": "0x55d398326f99059ff775485246999027b3197955",
+                "amountIn": "10000000000000000",
+                "amountOut": "4279131119263112306",
+                "blockNumber": "139639444"
+              }
+            },
+            "digest": "0xc70aec590ddc72050c5f0c850e49120209453c8a74b19ff8bce170bf215dcce3",
+            "signed": false
+          },
+          "requests": [
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_chainId",
+                "eth_blockNumber"
+              ],
+              "elapsedMs": 968.411500000002,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_call",
+                "eth_call",
+                "eth_estimateGas"
+              ],
+              "elapsedMs": 1624.9277000000002,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_call"
+              ],
+              "elapsedMs": 832.5867999999973,
+              "status": 200,
+              "ok": true
+            }
+          ]
+        },
+        {
+          "elapsedMs": 7737.6901,
+          "error": null,
+          "result": {
+            "pair": "0x16b9a82891338f9bA80E2D6970FddA79D1eb0daE",
+            "blockNumber": "139639452",
+            "reserveUSDT": "6554549760968251242782612",
+            "reserveWBNB": "15279191841029749784350",
+            "updatedAt": 1797405251,
+            "quoteGasAtLatest": "32273",
+            "typedData": {
+              "domain": {
+                "name": "VeilRPC read-only preview",
+                "version": "1",
+                "chainId": 56
+              },
+              "primaryType": "QuotePreview",
+              "types": {
+                "QuotePreview": [
+                  {
+                    "name": "router",
+                    "type": "address"
+                  },
+                  {
+                    "name": "tokenIn",
+                    "type": "address"
+                  },
+                  {
+                    "name": "tokenOut",
+                    "type": "address"
+                  },
+                  {
+                    "name": "amountIn",
+                    "type": "uint256"
+                  },
+                  {
+                    "name": "amountOut",
+                    "type": "uint256"
+                  },
+                  {
+                    "name": "blockNumber",
+                    "type": "uint256"
+                  }
+                ]
+              },
+              "message": {
+                "router": "0x10ed43c718714eb63d5aa57b78b54704e256024e",
+                "tokenIn": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+                "tokenOut": "0x55d398326f99059ff775485246999027b3197955",
+                "amountIn": "10000000000000000",
+                "amountOut": "4279126269349029918",
+                "blockNumber": "139639452"
+              }
+            },
+            "digest": "0x0b9830fa567653120293ab587c02c7fc5b5c178ad42da2ec2d832b3e6ffc163a",
+            "signed": false
+          },
+          "requests": [
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_chainId",
+                "eth_blockNumber"
+              ],
+              "elapsedMs": 863.6122999999934,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_call",
+                "eth_call",
+                "eth_estimateGas"
+              ],
+              "elapsedMs": 4634.572399999997,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_call"
+              ],
+              "elapsedMs": 2237.8157999999967,
+              "status": 200,
+              "ok": true
+            }
+          ]
+        },
+        {
+          "elapsedMs": 3940.284700000004,
+          "error": null,
+          "result": {
+            "pair": "0x16b9a82891338f9bA80E2D6970FddA79D1eb0daE",
+            "blockNumber": "139639469",
+            "reserveUSDT": "6554556954419249892676330",
+            "reserveWBNB": "15279175114446473163316",
+            "updatedAt": 1797405256,
+            "quoteGasAtLatest": "32273",
+            "typedData": {
+              "domain": {
+                "name": "VeilRPC read-only preview",
+                "version": "1",
+                "chainId": 56
+              },
+              "primaryType": "QuotePreview",
+              "types": {
+                "QuotePreview": [
+                  {
+                    "name": "router",
+                    "type": "address"
+                  },
+                  {
+                    "name": "tokenIn",
+                    "type": "address"
+                  },
+                  {
+                    "name": "tokenOut",
+                    "type": "address"
+                  },
+                  {
+                    "name": "amountIn",
+                    "type": "uint256"
+                  },
+                  {
+                    "name": "amountOut",
+                    "type": "uint256"
+                  },
+                  {
+                    "name": "blockNumber",
+                    "type": "uint256"
+                  }
+                ]
+              },
+              "message": {
+                "router": "0x10ed43c718714eb63d5aa57b78b54704e256024e",
+                "tokenIn": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+                "tokenOut": "0x55d398326f99059ff775485246999027b3197955",
+                "amountIn": "10000000000000000",
+                "amountOut": "4279135650074164662",
+                "blockNumber": "139639469"
+              }
+            },
+            "digest": "0xc4b80afef23c17b0d4e39eeefb3e8c37838b8a015ba93f51abd1157476d882e6",
+            "signed": false
+          },
+          "requests": [
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_chainId",
+                "eth_blockNumber"
+              ],
+              "elapsedMs": 681.7572,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_call",
+                "eth_call",
+                "eth_estimateGas"
+              ],
+              "elapsedMs": 2250.9693000000043,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_call"
+              ],
+              "elapsedMs": 1005.8478000000032,
+              "status": 200,
+              "ok": true
+            }
+          ]
+        }
+      ],
+      "p50Ms": 3940.284700000004,
+      "p95Ms": 7737.6901,
+      "deltaMs": 3797.405399999996,
+      "directRpcMs": null
+    },
+    "contract_safety_agent": {
+      "samples": [
+        {
+          "elapsedMs": 9570.444100000008,
+          "error": null,
+          "result": [
+            {
+              "id": 56,
+              "address": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+              "fromBlock": "139639477",
+              "blockNumber": "139639478",
+              "codeBytes": 3124,
+              "codeHash": "0xb7d84205eaaf83ce7b3940c6beaad6d22790255e34a9a2b486aa8cdfff118fe6",
+              "implementation": null,
+              "admin": null,
+              "counts": {
+                "Transfer": 62,
+                "Approval": 12
+              }
+            },
+            {
+              "id": 204,
+              "address": "0x4200000000000000000000000000000000000006",
+              "fromBlock": "217153359",
+              "blockNumber": "217153360",
+              "codeBytes": 2041,
+              "codeHash": "0xa2c8c31d4fd9ced35c1deb2c7d1c4c790e0b4587e457f7e145a3c199a85b2bc9",
+              "implementation": null,
+              "admin": null,
+              "counts": {
+                "Transfer": 0,
+                "Approval": 0
+              }
+            }
+          ],
+          "requests": [
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_chainId",
+                "eth_blockNumber"
+              ],
+              "elapsedMs": 906.493100000007,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "opbnb",
+              "methods": [
+                "eth_chainId",
+                "eth_blockNumber"
+              ],
+              "elapsedMs": 7720.777799999996,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_getCode",
+                "eth_getStorageAt",
+                "eth_getStorageAt",
+                "eth_getLogs"
+              ],
+              "elapsedMs": 2738.8634999999995,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "opbnb",
+              "methods": [
+                "eth_getCode",
+                "eth_getStorageAt",
+                "eth_getStorageAt",
+                "eth_getLogs"
+              ],
+              "elapsedMs": 1848.1823000000004,
+              "status": 200,
+              "ok": true
+            }
+          ]
+        },
+        {
+          "elapsedMs": 2807.983899999992,
+          "error": null,
+          "result": [
+            {
+              "id": 56,
+              "address": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+              "fromBlock": "139639498",
+              "blockNumber": "139639499",
+              "codeBytes": 3124,
+              "codeHash": "0xb7d84205eaaf83ce7b3940c6beaad6d22790255e34a9a2b486aa8cdfff118fe6",
+              "implementation": null,
+              "admin": null,
+              "counts": {
+                "Transfer": 48,
+                "Approval": 7
+              }
+            },
+            {
+              "id": 204,
+              "address": "0x4200000000000000000000000000000000000006",
+              "fromBlock": "217153371",
+              "blockNumber": "217153372",
+              "codeBytes": 2041,
+              "codeHash": "0xa2c8c31d4fd9ced35c1deb2c7d1c4c790e0b4587e457f7e145a3c199a85b2bc9",
+              "implementation": null,
+              "admin": null,
+              "counts": {
+                "Transfer": 0,
+                "Approval": 0
+              }
+            }
+          ],
+          "requests": [
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_chainId",
+                "eth_blockNumber"
+              ],
+              "elapsedMs": 796.5938000000024,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "opbnb",
+              "methods": [
+                "eth_chainId",
+                "eth_blockNumber"
+              ],
+              "elapsedMs": 886.2013000000006,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_getCode",
+                "eth_getStorageAt",
+                "eth_getStorageAt",
+                "eth_getLogs"
+              ],
+              "elapsedMs": 1565.223199999993,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "opbnb",
+              "methods": [
+                "eth_getCode",
+                "eth_getStorageAt",
+                "eth_getStorageAt",
+                "eth_getLogs"
+              ],
+              "elapsedMs": 1920.876900000003,
+              "status": 200,
+              "ok": true
+            }
+          ]
+        },
+        {
+          "elapsedMs": 3987.3628000000026,
+          "error": null,
+          "result": [
+            {
+              "id": 56,
+              "address": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+              "fromBlock": "139639504",
+              "blockNumber": "139639505",
+              "codeBytes": 3124,
+              "codeHash": "0xb7d84205eaaf83ce7b3940c6beaad6d22790255e34a9a2b486aa8cdfff118fe6",
+              "implementation": null,
+              "admin": null,
+              "counts": {
+                "Transfer": 31,
+                "Approval": 2
+              }
+            },
+            {
+              "id": 204,
+              "address": "0x4200000000000000000000000000000000000006",
+              "fromBlock": "217153382",
+              "blockNumber": "217153383",
+              "codeBytes": 2041,
+              "codeHash": "0xa2c8c31d4fd9ced35c1deb2c7d1c4c790e0b4587e457f7e145a3c199a85b2bc9",
+              "implementation": null,
+              "admin": null,
+              "counts": {
+                "Transfer": 0,
+                "Approval": 0
+              }
+            }
+          ],
+          "requests": [
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_chainId",
+                "eth_blockNumber"
+              ],
+              "elapsedMs": 733.8326000000088,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "opbnb",
+              "methods": [
+                "eth_chainId",
+                "eth_blockNumber"
+              ],
+              "elapsedMs": 903.1613999999972,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "bsc",
+              "methods": [
+                "eth_getCode",
+                "eth_getStorageAt",
+                "eth_getStorageAt",
+                "eth_getLogs"
+              ],
+              "elapsedMs": 3251.580799999996,
+              "status": 200,
+              "ok": true
+            },
+            {
+              "network": "opbnb",
+              "methods": [
+                "eth_getCode",
+                "eth_getStorageAt",
+                "eth_getStorageAt",
+                "eth_getLogs"
+              ],
+              "elapsedMs": 1911.601999999999,
+              "status": 200,
+              "ok": true
+            }
+          ]
+        }
+      ],
+      "p50Ms": 3987.3628000000026,
+      "p95Ms": 9570.444100000008,
+      "deltaMs": 5583.081300000005,
+      "directRpcMs": null
+    }
+  },
+  "verdict": "PASS"
+}
