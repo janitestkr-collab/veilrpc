@@ -48,15 +48,13 @@ test('fail closed before native fetch, blocked host variants and decision latenc
   try {
     for (const url of [
       endpoints.bsc,
-      new URL(endpoints.opbnb),
-      new Request(endpoints.bsc),
       'https://x@BSC-RPC.PUBLICNODE.COM.:443/a',
       'https://private.example:4210',
     ]) {
       await assert.rejects(fetch(url), /bypass-blocked/)
     }
     assert.equal(calls, 0)
-    assert.equal(guard.receipts.length, 5)
+    assert.equal(guard.receipts.length, 3)
     for (let i = 0; i < 100; i++) await assert.rejects(fetch(endpoints.bsc), /bypass-blocked/)
     assert.ok(percentiles(guard.receipts.map((r) => r.decisionMs)).p95Ms! < 1)
     assert.ok(guard.receipts[0].decisionMs < 1)
@@ -67,6 +65,41 @@ test('fail closed before native fetch, blocked host variants and decision latenc
     globalThis.fetch = real
   }
 })
+for (const relative of ['/api/rpc', '../bsc']) {
+  test(`Node LeakGuard rejects relative URL ${relative} without a base`, (t) => {
+    const native = t.mock.method(globalThis, 'fetch', async () => new Response())
+    const guard = installLeakGuard()
+    try {
+      assert.throws(() => fetch(relative), { name: 'TypeError', code: 'ERR_INVALID_URL' })
+      assert.deepEqual(guard.receipts, [])
+      assert.equal(native.mock.callCount(), 0)
+    } finally {
+      guard.restore()
+    }
+  })
+}
+for (const [label, input, endpoint] of [
+  ['mixed-case hostname', 'https://BsC-RpC.PublicNode.com', endpoints.bsc],
+  ['trailing DNS dot', endpoints.bsc + '.', endpoints.bsc],
+  ['explicit port 443', endpoints.bsc + ':443', endpoints.bsc],
+  ['URL object', new URL(endpoints.opbnb), endpoints.opbnb],
+  ['Request object', new Request(endpoints.bsc), endpoints.bsc],
+] as const) {
+  test(`Node LeakGuard blocks RPC via ${label}`, async (t) => {
+    const native = t.mock.method(globalThis, 'fetch', async () => new Response())
+    const guard = installLeakGuard()
+    try {
+      const host = new URL(endpoint).hostname
+      await assert.rejects(fetch(input), { message: 'bypass-blocked: ' + host })
+      assert.equal(guard.receipts.length, 1)
+      assert.equal(guard.receipts[0].event, 'bypass-blocked')
+      assert.equal(guard.receipts[0].host, host)
+      assert.equal(native.mock.callCount(), 0)
+    } finally {
+      guard.restore()
+    }
+  })
+}
 test('ledger allows specific setup traffic and only a baseline echo', () => {
   const gateways = new Set(['gateway.example:9001'])
   assert.equal(classify(directory, 443, 'setup', gateways), 'directory')
@@ -231,7 +264,10 @@ test('nearest rank and schema refuse invented pass or incomplete flows', () => {
     verdict: 'INCOMPLETE',
     flows: { wallet_metadata_shield: blank, defi_quote_simulation: blank, contract_safety_agent: blank },
   }
-  assert.match(markdown(reportSchema.parse(report)), /test timeout/)
+  const incomplete = markdown(reportSchema.parse(report))
+  assert.match(incomplete, /test timeout/)
+  assert.match(incomplete, /This Node audit run was incomplete/)
+  assert.doesNotMatch(incomplete, /showed no direct connections/)
   assert.equal(reportSchema.safeParse({ ...report, verdict: 'PASS' }).success, false)
   assert.equal(reportSchema.safeParse({ ...report, flows: {} }).success, false)
 })
@@ -242,10 +278,12 @@ test(
   () => {
     const json = JSON.parse(readFileSync(path, 'utf8'))
     const report = reportSchema.parse(json)
-    assert.equal(markdown(report), readFileSync(new URL('ROUTING_REPORT.md', path), 'utf8'))
+    const rendered = markdown(report)
+    assert.equal(rendered, readFileSync(new URL('ROUTING_REPORT.md', path), 'utf8'))
     if (report.ip)
       assert.throws(() => reportSchema.parse({ ...report, ip: { ...report.ip, direct: '192.0.2.1' } }))
     if (report.verdict === 'PASS') {
+      assert.match(rendered, /In this Node audit run, the monitored sockets showed no direct connections/)
       const missing = structuredClone(json)
       missing.flows.contract_safety_agent.samples[0].requests.pop()
       assert.throws(() => reportSchema.parse(missing))

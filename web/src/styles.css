@@ -371,8 +371,15 @@
     transition: background-color 160ms var(--ease-out);
   }
 
-  .btn-dark:hover {
+  .btn-dark:hover:not(:disabled) {
     background-color: var(--surface-dark-hover);
+  }
+
+  .btn-dark:disabled {
+    background-color: var(--surface-disabled-bg);
+    border-color: var(--hairline-soft);
+    color: var(--ink-disabled);
+    cursor: not-allowed;
   }
 
   .btn-icon {
@@ -733,6 +740,40 @@
     color: var(--ink-muted);
   }
 
+  .manual-copy-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    background-color: var(--surface-subtle);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-sm);
+  }
+
+  .manual-copy-label {
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--ink-secondary);
+  }
+
+  .manual-copy-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .manual-copy-input {
+    flex: 1;
+    min-width: 0;
+    border: 1px solid var(--hairline);
+    background-color: var(--surface-card);
+    border-radius: var(--radius-xs);
+    padding: 4px 8px;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--ink-primary);
+  }
+
   .run-selector {
     display: flex;
     align-items: center;
@@ -836,6 +877,11 @@
     font-size: 0.8125rem;
     font-weight: 500;
     line-height: 1.35;
+  }
+
+  .inspector-status-banner-warn {
+    background-color: var(--crimson-soft);
+    color: var(--crimson);
   }
 
   .status-icon {
@@ -977,7 +1023,7 @@
 
   /* Native Modal Routing Report Dialog */
   .report-dialog {
-    width: min(680px, calc(100% - 24px));
+    width: min(712px, calc(100% - 24px));
     max-height: min(92svh, 860px);
     padding: 0;
     border: 0;
@@ -999,10 +1045,10 @@
   }
 
   .report-sheet {
-    padding: 24px;
+    padding: 20px 24px;
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 12px;
   }
 
   .report-top {
@@ -1080,6 +1126,12 @@
     color: var(--emerald);
   }
 
+  .kpi-pill-warn {
+    background-color: var(--crimson-soft);
+    border-color: var(--crimson-border);
+    color: var(--crimson);
+  }
+
   .kpi-icon {
     width: 14px;
     height: 14px;
@@ -1087,11 +1139,11 @@
   }
 
   .report-section {
-    padding-top: 16px;
+    padding-top: 12px;
     border-top: 1px solid var(--hairline-soft);
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 8px;
   }
 
   .section-head-row {
@@ -1142,6 +1194,10 @@
     background-color: var(--bar-clearnet);
   }
 
+  .swatch-single {
+    background-color: var(--ink-secondary);
+  }
+
   .swatch-p50 {
     background-color: var(--accent);
   }
@@ -1153,12 +1209,12 @@
   .chart-rows {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 12px;
   }
 
   .chart-row {
     display: grid;
-    grid-template-columns: 164px minmax(0, 1fr) 144px;
+    grid-template-columns: 164px minmax(0, 1fr) 168px;
     align-items: center;
     gap: 12px;
   }
@@ -1209,6 +1265,10 @@
     background-color: var(--bar-clearnet);
   }
 
+  .bar-single {
+    background-color: var(--ink-secondary);
+  }
+
   .bar-p95 {
     background-color: var(--accent-bar-tail);
   }
@@ -1244,7 +1304,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 12px;
+    padding: 8px 12px;
     border-radius: var(--radius-sm);
     font-size: 0.8125rem;
     font-weight: 500;
@@ -1253,6 +1313,72 @@
   .proof-banner-emerald {
     background-color: var(--emerald-soft);
     color: var(--emerald);
+  }
+
+  .proof-banner-neutral {
+    background-color: var(--surface-track);
+    color: var(--ink-secondary);
+  }
+
+  .proof-banner-warn {
+    background-color: var(--crimson-soft);
+    color: var(--crimson);
+  }
+
+  .api-status-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .api-status-chip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 8px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--hairline-soft);
+    background-color: var(--surface-subtle);
+    font-size: 0.75rem;
+    color: var(--ink-secondary);
+  }
+
+  .api-status-chip code {
+    font-weight: 600;
+    color: var(--ink-primary);
+  }
+
+  .api-status-verified {
+    background-color: var(--emerald-soft);
+    border-color: var(--emerald-border);
+    color: var(--emerald);
+  }
+
+  .api-status-verified code {
+    color: var(--emerald);
+  }
+
+  .api-status-partial {
+    background-color: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+  }
+
+  .api-status-partial code {
+    color: var(--accent);
+  }
+
+  .api-status-unsupported,
+  .api-status-error {
+    background-color: var(--crimson-soft);
+    border-color: var(--crimson-border);
+    color: var(--crimson);
+  }
+
+  .api-status-unsupported code,
+  .api-status-error code {
+    color: var(--crimson);
   }
 
   .banner-icon {
@@ -1295,6 +1421,10 @@
     font-size: 0.8125rem;
     font-weight: 500;
     color: var(--emerald);
+  }
+
+  .download-note-warn {
+    color: var(--crimson);
   }
 
   .hash-grid {
@@ -1453,6 +1583,10 @@
     flex-direction: row;
     justify-content: space-between;
     align-items: center;
+  }
+
+  .api-status-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

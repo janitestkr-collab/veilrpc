@@ -1,20 +1,24 @@
-import { useState, type FormEvent } from 'react'
-import { CheckCircleIcon, CheckIcon, ChevronRightIcon, CopyIcon } from './Icons'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { BanIcon, CheckCircleIcon, CheckIcon, ChevronRightIcon, CopyIcon } from './Icons'
 import {
-  extractHostSafe,
   isValidEvmAddress,
   normalizeUrlForProbe,
+  parseUserHostInput,
   type BrowserLeakReceipt,
+  type TargetLeakProbeReport,
 } from '../engine/browserLeakGuard'
 import {
+  deriveProofMetrics,
   EXPECTED_SSOT_SHA256,
   formatBlock,
   formatCompactToken,
+  formatDecisionMs,
   formatMs,
   formatUnits,
   shortHex,
   type FlowKey,
   type RoutingProof,
+  type ShaStatus,
 } from '../engine/ssotFormatters'
 
 interface PrivateInspectorProps {
@@ -22,15 +26,26 @@ interface PrivateInspectorProps {
   activeFlow: FlowKey
   selectedRun: number
   onSelectRun: (runIndex: number) => void
-  onTestBypassHost: (url: string) => Promise<BrowserLeakReceipt[]>
+  onTestBypassHost: (url: string) => Promise<TargetLeakProbeReport | BrowserLeakReceipt[]>
   onResetCustom: () => void
   sha256Hex: string | null
+  shaStatus?: ShaStatus
+  ssotValid?: boolean
   browserReceiptCount: number
+  totalSessionBlocks?: number
 }
 
 interface CustomCheckFeedback {
   tone: 'blocked' | 'valid' | 'error'
   message: string
+}
+
+type CopyState = 'idle' | 'copied' | 'manual'
+
+function isTargetReport(
+  value: TargetLeakProbeReport | BrowserLeakReceipt[],
+): value is TargetLeakProbeReport {
+  return !Array.isArray(value) && typeof value === 'object' && value !== null && 'outcomes' in value
 }
 
 export function PrivateInspector({
@@ -41,49 +56,100 @@ export function PrivateInspector({
   onTestBypassHost,
   onResetCustom,
   sha256Hex,
+  shaStatus,
+  ssotValid = true,
   browserReceiptCount,
+  totalSessionBlocks,
 }: PrivateInspectorProps) {
-  const [copied, setCopied] = useState(false)
+  const [copyState, setCopyState] = useState<CopyState>('idle')
   const [inputValue, setInputValue] = useState('')
   const [testing, setTesting] = useState(false)
   const [feedback, setFeedback] = useState<CustomCheckFeedback | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
+  const manualInputRef = useRef<HTMLInputElement | null>(null)
 
-  const walletSample = proof.flows.wallet_metadata_shield.samples[selectedRun] ?? proof.flows.wallet_metadata_shield.samples[0]
-  const defiSample = proof.flows.defi_quote_simulation.samples[selectedRun] ?? proof.flows.defi_quote_simulation.samples[0]
-  const contractSample = proof.flows.contract_safety_agent.samples[selectedRun] ?? proof.flows.contract_safety_agent.samples[0]
+  const metrics = deriveProofMetrics(proof)
+  const resolvedShaStatus: ShaStatus =
+    shaStatus ?? (sha256Hex === null ? 'checking' : sha256Hex === EXPECTED_SSOT_SHA256 ? 'verified' : 'mismatch')
+  const sessionBlockCount = totalSessionBlocks ?? browserReceiptCount
 
-  const primaryAddress =
+  const activeFlowSummary = proof.flows[activeFlow]
+  const sampleCount = activeFlowSummary.samples.length
+  const safeRunIndex = sampleCount > 0 ? Math.min(Math.max(0, selectedRun), sampleCount - 1) : 0
+
+  const walletSample =
+    proof.flows.wallet_metadata_shield.samples[safeRunIndex] ??
+    proof.flows.wallet_metadata_shield.samples[0]
+  const defiSample =
+    proof.flows.defi_quote_simulation.samples[safeRunIndex] ??
+    proof.flows.defi_quote_simulation.samples[0]
+  const contractSample =
+    proof.flows.contract_safety_agent.samples[safeRunIndex] ??
+    proof.flows.contract_safety_agent.samples[0]
+
+  const primaryAddress: string | null =
     activeFlow === 'wallet_metadata_shield'
-      ? walletSample.result.owner
+      ? (walletSample?.result?.owner ?? null)
       : activeFlow === 'defi_quote_simulation'
-        ? defiSample.result.pair
-        : contractSample.result[0].address
+        ? (defiSample?.result?.pair ?? null)
+        : (contractSample?.result?.[0]?.address ?? null)
+
+  useEffect(() => {
+    setCopyState('idle')
+  }, [primaryAddress])
+
+  useEffect(() => {
+    if (copyState === 'manual' && manualInputRef.current) {
+      manualInputRef.current.focus()
+      manualInputRef.current.select()
+    }
+  }, [copyState])
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+    }
+  }, [])
 
   const handleCopyAddress = async () => {
+    if (!primaryAddress) return
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = null
+    }
+    const writeText = navigator.clipboard?.writeText
+    if (typeof writeText !== 'function') {
+      setCopyState('manual')
+      return
+    }
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(primaryAddress)
-      }
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1800)
+      await writeText.call(navigator.clipboard, primaryAddress)
+      setCopyState('copied')
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopyState('idle')
+        copyTimerRef.current = null
+      }, 1800)
     } catch {
-      setCopied(false)
+      setCopyState('manual')
     }
   }
 
   const runCustomCheck = async (rawInput: string) => {
     const trimmed = rawInput.trim()
+    setFeedback(null)
     if (!trimmed) {
       setFeedback({
         tone: 'error',
-        message: 'Enter a BSC/opBNB RPC host or a 42-character 0x address to test.',
+        message: 'Enter a BSC/opBNB RPC host to test the browser guard, or a 42-character 0x address for format check.',
       })
       return
     }
     if (isValidEvmAddress(trimmed)) {
       setFeedback({
         tone: 'valid',
-        message: `Valid EVM address ${shortHex(trimmed, 8, 6)}. Read-only eth_getBalance and eth_call route via Nym with zero clearnet RPC fallback.`,
+        message: `Address format check only: valid EVM address ${shortHex(trimmed, 8, 6)}. No live RPC request was sent from this browser.`,
       })
       return
     }
@@ -91,23 +157,48 @@ export function PrivateInspector({
     if (!normalizedUrl) {
       setFeedback({
         tone: 'error',
-        message: 'Unrecognized input. Use an https:// RPC hostname or a valid 0x EVM address.',
+        message: 'Unrecognized input. Enter an https:// RPC hostname or a 42-character 0x EVM address.',
       })
       return
     }
     setTesting(true)
     try {
-      const receipts = await onTestBypassHost(normalizedUrl)
-      const host = extractHostSafe(normalizedUrl) ?? trimmed
-      const maxMs = Math.max(...receipts.map((r) => r.decisionMs))
-      setFeedback({
-        tone: 'blocked',
-        message: `Fail-closed blocked ${receipts.length}/4 browser APIs to ${host} (max ${maxMs.toFixed(3)} ms).`,
-      })
+      const outcome = await onTestBypassHost(normalizedUrl)
+      const host = parseUserHostInput(normalizedUrl) ?? trimmed
+      if (isTargetReport(outcome)) {
+        const msLabel = outcome.maxDecisionMs !== null ? ` (max ${formatDecisionMs(outcome.maxDecisionMs, 3)})` : ''
+        if (outcome.status === 'verified') {
+          setFeedback({
+            tone: 'blocked',
+            message: `Browser guard blocked ${outcome.blockedCount}/${outcome.totalChecks} APIs to ${host}${msLabel}.`,
+          })
+        } else if (outcome.status === 'partial') {
+          setFeedback({
+            tone: 'error',
+            message: `Partial browser guard check for ${host}: ${outcome.blockedCount}/${outcome.totalChecks} blocked, ${outcome.unsupportedCount} unsupported${msLabel}.`,
+          })
+        } else if (outcome.status === 'unsupported') {
+          setFeedback({
+            tone: 'error',
+            message: `Browser guard APIs unsupported in this runtime for ${host} (0/${outcome.totalChecks} available).`,
+          })
+        } else {
+          setFeedback({
+            tone: 'error',
+            message: `Browser guard check failed for ${host}: ${outcome.errorCount} error(s), ${outcome.blockedCount}/${outcome.totalChecks} blocked.`,
+          })
+        }
+      } else {
+        const maxMs = outcome.length > 0 ? Math.max(...outcome.map((r) => r.decisionMs)) : null
+        setFeedback({
+          tone: outcome.length === 4 ? 'blocked' : 'error',
+          message: `Browser guard blocked ${outcome.length}/4 APIs to ${host} (max ${formatDecisionMs(maxMs, 3)}).`,
+        })
+      }
     } catch {
       setFeedback({
         tone: 'error',
-        message: 'Could not complete bypass test for that host.',
+        message: 'Could not complete browser guard test for that host.',
       })
     } finally {
       setTesting(false)
@@ -122,38 +213,105 @@ export function PrivateInspector({
   const handleReset = () => {
     setInputValue('')
     setFeedback(null)
+    setCopyState('idle')
     onResetCustom()
   }
 
-  const shaVerified = sha256Hex === EXPECTED_SSOT_SHA256
+  const integrityTrusted =
+    ssotValid &&
+    metrics.isCompletePass &&
+    resolvedShaStatus !== 'mismatch' &&
+    resolvedShaStatus !== 'error'
+
+  const shaLabel =
+    resolvedShaStatus === 'verified'
+      ? 'verified'
+      : resolvedShaStatus === 'mismatch'
+        ? 'SHA-256 mismatch'
+        : resolvedShaStatus === 'error'
+          ? 'hash unavailable'
+          : 'checking'
+
+  const activeFlowStat = metrics.flowStats[activeFlow]
+  const sessionBlockLabel =
+    sessionBlockCount > 0
+      ? sessionBlockCount > browserReceiptCount
+        ? `${sessionBlockCount} session blocks, ${browserReceiptCount} recent retained`
+        : `${sessionBlockCount} session blocks`
+      : `${formatDecisionMs(metrics.maxNodeDecisionMs, 2)} Node block`
+
+  const bannerMessage = !ssotValid
+    ? 'SSOT validation failed: saved Node proof cannot be verified'
+    : resolvedShaStatus === 'mismatch'
+      ? 'SSOT SHA-256 mismatch: saved Node proof digest differs from expected'
+      : resolvedShaStatus === 'error'
+        ? 'SSOT SHA-256 unavailable: digest could not be verified in browser'
+        : !metrics.isCompletePass
+          ? `Saved Node run ${proof.verdict} (${metrics.completedFlows}/${metrics.totalFlows} flows, ${metrics.unexpectedSockets.length} unexpected sockets)`
+          : `Browser Guard Active, 0 Observed Node RPC Leaks (${sessionBlockLabel})`
 
   return (
     <aside className="inspector-surface" aria-label="BNB Chain Private Inspector">
       <div className="inspector-header">
         <h2 className="inspector-title">BNB Chain Private Inspector</h2>
-        <button
-          type="button"
-          className="address-chip"
-          onClick={handleCopyAddress}
-          title={primaryAddress}
-          aria-label={`Copy address ${primaryAddress}`}
-        >
-          <code>{shortHex(primaryAddress, 6, 4)}</code>
-          {copied ? <CheckIcon className="chip-icon" /> : <CopyIcon className="chip-icon" />}
-        </button>
+        {primaryAddress && (
+          <button
+            type="button"
+            className="address-chip"
+            onClick={() => void handleCopyAddress()}
+            title={primaryAddress}
+            aria-label={`Copy address ${primaryAddress}`}
+          >
+            <code>{shortHex(primaryAddress, 6, 4)}</code>
+            {copyState === 'copied' ? (
+              <CheckIcon className="chip-icon" />
+            ) : (
+              <CopyIcon className="chip-icon" />
+            )}
+          </button>
+        )}
       </div>
 
-      {/* Live SSOT Sample Run Selector (n=3) */}
-      <div className="run-selector" role="group" aria-label="Audit run sample selector">
-        <span className="run-label">Verified run (n=3)</span>
+      {copyState === 'manual' && primaryAddress && (
+        <div className="manual-copy-box" role="status">
+          <label htmlFor="manual-address-copy" className="manual-copy-label">
+            Clipboard unavailable. Select and copy address:
+          </label>
+          <div className="manual-copy-row">
+            <input
+              ref={manualInputRef}
+              id="manual-address-copy"
+              type="text"
+              readOnly
+              className="manual-copy-input"
+              value={primaryAddress}
+              onFocus={(e) => e.currentTarget.select()}
+            />
+            <button
+              type="button"
+              className="preset-link"
+              onClick={() => setCopyState('idle')}
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Saved Node Audit Run Selector */}
+      <div className="run-selector" role="group" aria-label="Saved Node audit run selector">
+        <span className="run-label">
+          Saved Node run ({activeFlowStat.completed}/{proof.targetRuns})
+        </span>
         <div className="run-pills">
-          {[0, 1, 2].map((idx) => (
+          {activeFlowSummary.samples.map((sample, idx) => (
             <button
               key={idx}
               type="button"
-              className={selectedRun === idx ? 'run-pill run-pill-active' : 'run-pill'}
-              aria-pressed={selectedRun === idx}
+              className={safeRunIndex === idx ? 'run-pill run-pill-active' : 'run-pill'}
+              aria-pressed={safeRunIndex === idx}
               onClick={() => onSelectRun(idx)}
+              title={sample.error ? `Run ${idx + 1} error: ${sample.error}` : `Saved Node run ${idx + 1}`}
             >
               Run {idx + 1}
             </button>
@@ -161,120 +319,146 @@ export function PrivateInspector({
         </div>
       </div>
 
-      {/* Real Decoded BNB Chain Metrics */}
+      {/* Real Decoded BNB Chain Metrics from Saved Node Audit */}
       {activeFlow === 'wallet_metadata_shield' && (
-        <dl className="metric-list">
-          <div className="metric-row">
-            <dt>BNB Balance</dt>
-            <dd className="tabular">{formatUnits(walletSample.result.nativeWei, 18, 4)} BNB</dd>
-          </div>
-          <div className="metric-row">
-            <dt>BEP-20 Risk Allowances</dt>
-            <dd className="tabular">
-              {walletSample.result.assets.filter((a) => a.risk !== 'none').length} Risk ({walletSample.result.assets.length} checked)
-            </dd>
-          </div>
-          <div className="metric-row">
-            <dt>Block # (BSC 56)</dt>
-            <dd className="tabular">{formatBlock(walletSample.result.blockNumber)}</dd>
-          </div>
-          <div className="metric-row">
-            <dt>Nym Latency (p50 / p95)</dt>
-            <dd className="tabular">
-              {formatMs(proof.flows.wallet_metadata_shield.p50Ms)} / {formatMs(proof.flows.wallet_metadata_shield.p95Ms)}
-            </dd>
-          </div>
-          <div className="token-strip" aria-label="Checked BEP-20 tokens">
-            {walletSample.result.assets.map((asset) => (
-              <div key={asset.symbol} className="token-item">
-                <span className="token-symbol">{asset.symbol}</span>
-                <span className="token-val tabular">{formatCompactToken(asset.balance)}</span>
-              </div>
-            ))}
-          </div>
-        </dl>
+        walletSample?.result ? (
+          <dl className="metric-list">
+            <div className="metric-row">
+              <dt>BNB Balance</dt>
+              <dd className="tabular">{formatUnits(walletSample.result.nativeWei, 18, 4)} BNB</dd>
+            </div>
+            <div className="metric-row">
+              <dt>BEP-20 Risk Allowances</dt>
+              <dd className="tabular">
+                {walletSample.result.assets.filter((a) => a.risk !== 'none').length} Risk ({walletSample.result.assets.length} checked)
+              </dd>
+            </div>
+            <div className="metric-row">
+              <dt>Block # (BSC 56)</dt>
+              <dd className="tabular">{formatBlock(walletSample.result.blockNumber)}</dd>
+            </div>
+            <div className="metric-row">
+              <dt>Nym Latency (p50 / p95)</dt>
+              <dd className="tabular">
+                {formatMs(proof.flows.wallet_metadata_shield.p50Ms)} / {formatMs(proof.flows.wallet_metadata_shield.p95Ms)}
+              </dd>
+            </div>
+            <div className="token-strip" aria-label="Checked BEP-20 tokens">
+              {walletSample.result.assets.map((asset) => (
+                <div key={asset.symbol} className="token-item">
+                  <span className="token-symbol">{asset.symbol}</span>
+                  <span className="token-val tabular">{formatCompactToken(asset.balance)}</span>
+                </div>
+              ))}
+            </div>
+          </dl>
+        ) : (
+          <p className="tester-feedback tester-feedback-error" role="status">
+            Saved Wallet Shield sample unavailable{walletSample?.error ? `: ${walletSample.error}` : '.'}
+          </p>
+        )
       )}
 
       {activeFlow === 'defi_quote_simulation' && (
-        <dl className="metric-list">
-          <div className="metric-row">
-            <dt>Swap Quote (0.01 WBNB)</dt>
-            <dd className="tabular">
-              {formatUnits(defiSample.result.typedData.message.amountOut, 18, 4)} USDT
-            </dd>
-          </div>
-          <div className="metric-row">
-            <dt>Pool Reserves</dt>
-            <dd className="tabular">
-              {formatCompactToken(defiSample.result.reserveWBNB)} WBNB / {formatCompactToken(defiSample.result.reserveUSDT)} USDT
-            </dd>
-          </div>
-          <div className="metric-row">
-            <dt>Quote Gas & EIP-712</dt>
-            <dd className="tabular">
-              {Number(defiSample.result.quoteGasAtLatest).toLocaleString('en-US')} gas (unsigned)
-            </dd>
-          </div>
-          <div className="metric-row">
-            <dt>Block # (BSC 56)</dt>
-            <dd className="tabular">{formatBlock(defiSample.result.blockNumber)}</dd>
-          </div>
-          <div className="metric-row">
-            <dt>Nym Latency (p50 / p95)</dt>
-            <dd className="tabular">
-              {formatMs(proof.flows.defi_quote_simulation.p50Ms)} / {formatMs(proof.flows.defi_quote_simulation.p95Ms)}
-            </dd>
-          </div>
-        </dl>
+        defiSample?.result ? (
+          <dl className="metric-list">
+            <div className="metric-row">
+              <dt>Swap Quote (0.01 WBNB)</dt>
+              <dd className="tabular">
+                {formatUnits(defiSample.result.typedData.message.amountOut, 18, 4)} USDT
+              </dd>
+            </div>
+            <div className="metric-row">
+              <dt>Pool Reserves</dt>
+              <dd className="tabular">
+                {formatCompactToken(defiSample.result.reserveWBNB)} WBNB / {formatCompactToken(defiSample.result.reserveUSDT)} USDT
+              </dd>
+            </div>
+            <div className="metric-row">
+              <dt>Latest-State Gas Est. &amp; EIP-712</dt>
+              <dd className="tabular">
+                {Number(defiSample.result.quoteGasAtLatest).toLocaleString('en-US')} gas (latest, unsigned)
+              </dd>
+            </div>
+            <div className="metric-row">
+              <dt>Block # (BSC 56)</dt>
+              <dd className="tabular">{formatBlock(defiSample.result.blockNumber)}</dd>
+            </div>
+            <div className="metric-row">
+              <dt>Nym Latency (p50 / p95)</dt>
+              <dd className="tabular">
+                {formatMs(proof.flows.defi_quote_simulation.p50Ms)} / {formatMs(proof.flows.defi_quote_simulation.p95Ms)}
+              </dd>
+            </div>
+          </dl>
+        ) : (
+          <p className="tester-feedback tester-feedback-error" role="status">
+            Saved DeFi Quote sample unavailable{defiSample?.error ? `: ${defiSample.error}` : '.'}
+          </p>
+        )
       )}
 
       {activeFlow === 'contract_safety_agent' && (
-        <dl className="metric-list">
-          <div className="metric-row">
-            <dt>BSC WBNB (Chain 56)</dt>
-            <dd className="tabular">
-              {contractSample.result[0].codeBytes.toLocaleString('en-US')} B, {contractSample.result[0].counts.Transfer} Transfer
-            </dd>
-          </div>
-          <div className="metric-row">
-            <dt>opBNB WBNB (Chain 204)</dt>
-            <dd className="tabular">
-              {contractSample.result[1].codeBytes.toLocaleString('en-US')} B, {contractSample.result[1].counts.Transfer} Transfer
-            </dd>
-          </div>
-          <div className="metric-row">
-            <dt>EIP-1967 Proxy Slots</dt>
-            <dd>
-              {contractSample.result[0].implementation ?? 'None'} / {contractSample.result[1].implementation ?? 'None'}
-            </dd>
-          </div>
-          <div className="metric-row">
-            <dt>Snapshot Blocks</dt>
-            <dd className="tabular">
-              {formatBlock(contractSample.result[0].blockNumber)} / {formatBlock(contractSample.result[1].blockNumber)}
-            </dd>
-          </div>
-          <div className="metric-row">
-            <dt>Nym Latency (p50 / p95)</dt>
-            <dd className="tabular">
-              {formatMs(proof.flows.contract_safety_agent.p50Ms)} / {formatMs(proof.flows.contract_safety_agent.p95Ms)}
-            </dd>
-          </div>
-        </dl>
+        contractSample?.result ? (
+          <dl className="metric-list">
+            <div className="metric-row">
+              <dt>BSC WBNB (Chain 56)</dt>
+              <dd className="tabular">
+                {contractSample.result[0].codeBytes.toLocaleString('en-US')} B, {contractSample.result[0].counts.Transfer} Transfer
+              </dd>
+            </div>
+            <div className="metric-row">
+              <dt>opBNB WBNB (Chain 204)</dt>
+              <dd className="tabular">
+                {contractSample.result[1].codeBytes.toLocaleString('en-US')} B, {contractSample.result[1].counts.Transfer} Transfer
+              </dd>
+            </div>
+            <div className="metric-row">
+              <dt>Implementation Slot (BSC / opBNB)</dt>
+              <dd>
+                {contractSample.result[0].implementation ?? 'None'} / {contractSample.result[1].implementation ?? 'None'}
+              </dd>
+            </div>
+            <div className="metric-row">
+              <dt>Snapshot Blocks</dt>
+              <dd className="tabular">
+                {formatBlock(contractSample.result[0].blockNumber)} / {formatBlock(contractSample.result[1].blockNumber)}
+              </dd>
+            </div>
+            <div className="metric-row">
+              <dt>Nym Latency (p50 / p95)</dt>
+              <dd className="tabular">
+                {formatMs(proof.flows.contract_safety_agent.p50Ms)} / {formatMs(proof.flows.contract_safety_agent.p95Ms)}
+              </dd>
+            </div>
+          </dl>
+        ) : (
+          <p className="tester-feedback tester-feedback-error" role="status">
+            Saved Contract Agent sample unavailable{contractSample?.error ? `: ${contractSample.error}` : '.'}
+          </p>
+        )
       )}
 
-      {/* Emerald Fail-Closed Status Strip */}
-      <div className="inspector-status-banner">
-        <CheckCircleIcon className="status-icon" />
-        <span>
-          Fail-Closed Active, 0 Clearnet RPC Leaks ({browserReceiptCount > 0 ? `${browserReceiptCount} session blocks` : '<0.1 ms block'})
-        </span>
+      {/* Integrity-gated Fail-Closed Status Strip */}
+      <div
+        className={
+          integrityTrusted
+            ? 'inspector-status-banner'
+            : 'inspector-status-banner inspector-status-banner-warn'
+        }
+      >
+        {integrityTrusted ? (
+          <CheckCircleIcon className="status-icon" />
+        ) : (
+          <BanIcon className="status-icon" />
+        )}
+        <span>{bannerMessage}</span>
       </div>
 
-      {/* Interactive Custom Bypass Host / BSC Address Tester */}
+      {/* Interactive Custom Bypass Host Tester & Local Address Format Check */}
       <form className="tester-form" onSubmit={handleSubmit} noValidate>
         <label htmlFor="custom-guard-input" className="tester-label">
-          Test RPC bypass host or BSC address
+          Test browser leak guard host or 0x format
         </label>
         <div className="tester-controls">
           <input
@@ -312,7 +496,7 @@ export function PrivateInspector({
           >
             opBNB RPC
           </button>
-          {(feedback !== null || browserReceiptCount > 0 || inputValue.length > 0) && (
+          {(feedback !== null || sessionBlockCount > 0 || inputValue.length > 0) && (
             <button type="button" className="preset-link preset-reset" onClick={handleReset}>
               Reset
             </button>
@@ -333,15 +517,20 @@ export function PrivateInspector({
         </summary>
         <div className="scope-body">
           <p>
-            Bootstrap exceptions before the Sphinx tunnel forms: Nym directory (<code>validator.nymtech.net:443</code>),
-            entry gateway (<code>ecuador.nymgateway.com:9001</code>), and post-run IP echo baseline (<code>api.ipify.org:443</code>).
+            Pre-tunnel bootstrap exceptions (setup phase before Sphinx tunnel forms): Nym directory (
+            <code>{metrics.setupDirectorySockets.join(', ') || 'none'}</code>) and entry gateway (
+            <code>{metrics.setupGatewaySockets.join(', ') || 'none'}</code>).
           </p>
           <p>
-            All 3 BNB flows ran <code>n=3</code> live trials where <code>p95</code> equals the maximum. Direct BSC/opBNB RPC baselines are intentionally blocked fail-closed; only <code>api.ipify.org</code> provides a direct vs Nym comparison (455 ms vs 7,551 ms).
+            Post-run IP comparison (baseline phase after all shielded BNB flows complete): direct echo (
+            <code>{metrics.postRunBaselineSockets.join(', ') || 'none'}</code>)
+            {proof.ip
+              ? ` measured ${formatMs(proof.ip.directMs)} direct vs ${formatMs(proof.ip.viaNymMs)} single Nym run (n=1).`
+              : '.'}
           </p>
           <p>
-            Empty EIP-1967 slots and 2-block log windows do not establish complete contract safety. SSOT SHA-256:{' '}
-            <code>{sha256Hex ? shortHex(sha256Hex, 10, 8) : 'verifying'}</code> ({shaVerified ? 'verified' : 'checking'}).
+            Saved Node audit targeted <code>n={proof.targetRuns}</code> per flow ({metrics.completedFlows}/{metrics.totalFlows} completed; for n=3, <code>p95</code> equals the maximum). Direct BSC/opBNB RPC baselines were blocked fail-closed. Empty EIP-1967 slots and 2-block log windows do not establish complete contract safety. SSOT SHA-256:{' '}
+            <code>{sha256Hex ? shortHex(sha256Hex, 10, 8) : 'unavailable'}</code> ({shaLabel}).
           </p>
         </div>
       </details>

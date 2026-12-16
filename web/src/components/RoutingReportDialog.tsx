@@ -7,13 +7,22 @@ import {
   DownloadIcon,
   ShieldCheckIcon,
 } from './Icons'
-import type { BrowserLeakReceipt } from '../engine/browserLeakGuard'
+import {
+  ALL_EGRESS_APIS,
+  createInitialMatrixStatus,
+  type AggregatedGuardStatus,
+  type BrowserLeakReceipt,
+  type MatrixProbeStatus,
+  type TargetLeakProbeReport,
+} from '../engine/browserLeakGuard'
 import {
   buildRoutingReportMarkdown,
+  deriveProofMetrics,
   EXPECTED_SSOT_SHA256,
+  formatDecisionMs,
   formatMs,
-  shortHex,
   type RoutingProof,
+  type ShaStatus,
 } from '../engine/ssotFormatters'
 
 interface RoutingReportDialogProps {
@@ -23,9 +32,14 @@ interface RoutingReportDialogProps {
   rawProofJson: string
   browserReceipts: readonly BrowserLeakReceipt[]
   sha256Hex: string | null
+  shaStatus?: ShaStatus
+  ssotValid?: boolean
+  totalSessionBlocks?: number
+  matrixStatus?: MatrixProbeStatus
+  lastTargetReport?: TargetLeakProbeReport | null
 }
 
-function triggerDownload(filename: string, content: string, mimeType: string) {
+function triggerDownload(filename: string, content: string, mimeType: string): number {
   const blob = new Blob([content], { type: mimeType })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
@@ -35,6 +49,22 @@ function triggerDownload(filename: string, content: string, mimeType: string) {
   link.click()
   link.remove()
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  return blob.size
+}
+
+function formatApiStateLabel(status: AggregatedGuardStatus): string {
+  switch (status) {
+    case 'verified':
+      return 'Verified'
+    case 'partial':
+      return 'Partial'
+    case 'unsupported':
+      return 'Unsupported'
+    case 'error':
+      return 'Error'
+    default:
+      return 'Not Run'
+  }
 }
 
 export function RoutingReportDialog({
@@ -44,9 +74,25 @@ export function RoutingReportDialog({
   rawProofJson,
   browserReceipts,
   sha256Hex,
+  shaStatus,
+  ssotValid = true,
+  totalSessionBlocks,
+  matrixStatus,
+  lastTargetReport = null,
 }: RoutingReportDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null)
   const [downloadNote, setDownloadNote] = useState<string | null>(null)
+
+  const metrics = deriveProofMetrics(proof)
+  const resolvedShaStatus: ShaStatus =
+    shaStatus ??
+    (sha256Hex === null
+      ? 'checking'
+      : sha256Hex === EXPECTED_SSOT_SHA256
+        ? 'verified'
+        : 'mismatch')
+  const sessionBlocks = totalSessionBlocks ?? browserReceipts.length
+  const effectiveMatrix = matrixStatus ?? createInitialMatrixStatus()
 
   useEffect(() => {
     const dialog = dialogRef.current
@@ -68,7 +114,8 @@ export function RoutingReportDialog({
     }
     dialog.addEventListener('close', handleClose)
 
-    const needsFallback = typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElement.prototype)
+    const needsFallback =
+      typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElement.prototype)
     const handleBackdropClick = (event: MouseEvent) => {
       if (event.target !== dialog) return
       const rect = dialog.getBoundingClientRect()
@@ -103,18 +150,85 @@ export function RoutingReportDialog({
     return Math.min(1, Math.max(0.02, ms / maxLatencyMs))
   }
 
-  const maxCoreReceiptMs = Math.max(...proof.receipts.map((r) => r.decisionMs), 0.056)
-  const shaMatch = sha256Hex === EXPECTED_SSOT_SHA256
+  const integrityVerified =
+    ssotValid && metrics.isCompletePass && resolvedShaStatus === 'verified'
+  const canExportVerified =
+    ssotValid &&
+    metrics.isCompletePass &&
+    resolvedShaStatus !== 'mismatch' &&
+    resolvedShaStatus !== 'error'
+
+  // Determine per-API display states honestly from actual execution
+  const perApiDisplay: Record<
+    (typeof ALL_EGRESS_APIS)[number],
+    AggregatedGuardStatus
+  > = {
+    fetch: 'not_run',
+    XHR: 'not_run',
+    sendBeacon: 'not_run',
+    EventSource: 'not_run',
+  }
+
+  let browserBannerTone: 'emerald' | 'neutral' | 'warn' = 'neutral'
+  let browserBannerText = `Browser egress guard: Not Run yet in this session (0/${effectiveMatrix.totalChecks} matrix checks)`
+
+  if (effectiveMatrix.overall !== 'not_run') {
+    for (const api of ALL_EGRESS_APIS) {
+      perApiDisplay[api] = effectiveMatrix.apiStates[api]
+    }
+    if (effectiveMatrix.overall === 'verified') {
+      browserBannerTone = 'emerald'
+      browserBannerText = `Browser guard matrix verified: ${effectiveMatrix.blockedCalls}/${effectiveMatrix.totalChecks} calls blocked across ${effectiveMatrix.targets.length} RPC hosts`
+    } else if (effectiveMatrix.overall === 'partial') {
+      browserBannerTone = 'warn'
+      browserBannerText = `Partial browser guard check: ${effectiveMatrix.blockedCalls}/${effectiveMatrix.totalChecks} blocked, ${effectiveMatrix.unsupportedCalls} unsupported`
+    } else if (effectiveMatrix.overall === 'unsupported') {
+      browserBannerTone = 'warn'
+      browserBannerText = `Browser guard unsupported in this runtime: 0/${effectiveMatrix.totalChecks} APIs available`
+    } else {
+      browserBannerTone = 'warn'
+      browserBannerText = `Browser guard check error: ${effectiveMatrix.errorCalls} failure(s), ${effectiveMatrix.blockedCalls}/${effectiveMatrix.totalChecks} blocked`
+    }
+  } else if (lastTargetReport) {
+    for (const api of ALL_EGRESS_APIS) {
+      const outcome = lastTargetReport.outcomes.find((o) => o.api === api)
+      if (!outcome) {
+        perApiDisplay[api] = 'not_run'
+      } else if (outcome.status === 'blocked') {
+        perApiDisplay[api] = 'partial'
+      } else if (outcome.status === 'unsupported') {
+        perApiDisplay[api] = 'unsupported'
+      } else {
+        perApiDisplay[api] = 'error'
+      }
+    }
+    if (lastTargetReport.status === 'error') {
+      browserBannerTone = 'warn'
+      browserBannerText = `Single-host browser guard error on ${lastTargetReport.targetHost}: ${lastTargetReport.errorCount} failure(s)`
+    } else if (lastTargetReport.status === 'unsupported') {
+      browserBannerTone = 'warn'
+      browserBannerText = `Single-host browser guard unsupported on ${lastTargetReport.targetHost}: 0/${lastTargetReport.totalChecks} APIs available`
+    } else {
+      browserBannerTone = 'neutral'
+      browserBannerText = `Partial browser check (${lastTargetReport.blockedCount}/${lastTargetReport.totalChecks} blocked on ${lastTargetReport.targetHost}; run 2-host check for 8/8 matrix)`
+    }
+  }
 
   const handleExportMd = () => {
-    const md = buildRoutingReportMarkdown(proof, browserReceipts, sha256Hex)
-    triggerDownload('ROUTING_REPORT.md', md, 'text/markdown;charset=utf-8')
-    setDownloadNote('Downloaded ROUTING_REPORT.md')
+    if (!canExportVerified) return
+    const md = buildRoutingReportMarkdown(proof, browserReceipts, sha256Hex, {
+      totalSessionBlocks: sessionBlocks,
+      shaStatus: resolvedShaStatus,
+      matrixStatus: effectiveMatrix,
+    })
+    const size = triggerDownload('ROUTING_REPORT.md', md, 'text/markdown;charset=utf-8')
+    setDownloadNote(`Prepared ROUTING_REPORT.md (combined Node + browser, ${size.toLocaleString('en-US')} B)`)
   }
 
   const handleExportJson = () => {
-    triggerDownload('routing_proof.json', rawProofJson, 'application/json;charset=utf-8')
-    setDownloadNote('Downloaded routing_proof.json')
+    if (!canExportVerified) return
+    const size = triggerDownload('routing_proof.json', rawProofJson, 'application/json;charset=utf-8')
+    setDownloadNote(`Prepared routing_proof.json (verbatim Node SSOT, ${size.toLocaleString('en-US')} B)`)
   }
 
   const flowBars = [
@@ -122,18 +236,35 @@ export function RoutingReportDialog({
       name: 'Flow 1: Wallet Shield',
       p50: proof.flows.wallet_metadata_shield.p50Ms,
       p95: proof.flows.wallet_metadata_shield.p95Ms,
+      completed: metrics.flowStats.wallet_metadata_shield.completed,
     },
     {
       name: 'Flow 2: DeFi Quote',
       p50: proof.flows.defi_quote_simulation.p50Ms,
       p95: proof.flows.defi_quote_simulation.p95Ms,
+      completed: metrics.flowStats.defi_quote_simulation.completed,
     },
     {
       name: 'Flow 3: Contract Agent',
       p50: proof.flows.contract_safety_agent.p50Ms,
       p95: proof.flows.contract_safety_agent.p95Ms,
+      completed: metrics.flowStats.contract_safety_agent.completed,
     },
   ]
+
+  const chainsLabel =
+    metrics.observedChains.length > 0
+      ? metrics.observedChains.map((c) => (c === 'bsc' ? 'BSC' : 'opBNB')).join(' + ')
+      : 'No RPC chains'
+
+  const shaStatusLabel =
+    resolvedShaStatus === 'verified'
+      ? 'verified match'
+      : resolvedShaStatus === 'mismatch'
+        ? 'SHA-256 MISMATCH'
+        : resolvedShaStatus === 'error'
+          ? 'hash error'
+          : 'checking'
 
   return (
     <dialog
@@ -159,28 +290,56 @@ export function RoutingReportDialog({
         </div>
 
         <h2 id="routing-report-title" className="report-heading">
-          Verifiable Routing Report for BNB Chain and Nym Mixnet
+          Saved Node Audit &amp; Browser Guard Report
         </h2>
 
-        {/* KPI Pills Row */}
+        {/* Dynamic KPI Pills Row */}
         <div className="kpi-pill-row">
-          <span className="kpi-pill kpi-pill-emerald">
-            <CheckCircleIcon className="kpi-icon" />
-            <span>3/3 Flows Shielded, 0 Leaks</span>
+          <span
+            className={
+              integrityVerified
+                ? 'kpi-pill kpi-pill-emerald'
+                : 'kpi-pill kpi-pill-warn'
+            }
+          >
+            {integrityVerified ? (
+              <CheckCircleIcon className="kpi-icon" />
+            ) : (
+              <BanIcon className="kpi-icon" />
+            )}
+            <span>
+              {integrityVerified
+                ? `${metrics.completedFlows}/${metrics.totalFlows} Flows Shielded, ${metrics.unexpectedSockets.length} Leaks`
+                : `${metrics.completedFlows}/${metrics.totalFlows} Flows (${proof.verdict}, ${shaStatusLabel})`}
+            </span>
           </span>
-          <span className="kpi-pill">Clearnet ≠ Exit IP</span>
-          <span className="kpi-pill tabular">{maxCoreReceiptMs.toFixed(2)} ms Leak Block</span>
-          <span className="kpi-pill">BSC + opBNB</span>
+          <span className="kpi-pill">
+            {proof.ip
+              ? metrics.ipDifferent
+                ? 'Clearnet ≠ Exit IP'
+                : 'Clearnet == Exit IP'
+              : 'No IP Echo'}
+          </span>
+          <span className="kpi-pill tabular">
+            {formatDecisionMs(metrics.maxNodeDecisionMs, 2)} Node Block
+          </span>
+          <span className="kpi-pill">{chainsLabel}</span>
         </div>
 
-        {/* Apple Keynote Horizontal Latency Comparison */}
-        <section className="report-section" aria-label="Latency measurements">
+        {/* Saved Node Latency Measurements */}
+        <section className="report-section" aria-label="Saved Node latency measurements">
           <div className="section-head-row">
-            <h3 className="section-title">Latency Measurements (n=3 per flow)</h3>
+            <h3 className="section-title">
+              Saved Node Latency (target n={proof.targetRuns} per flow)
+            </h3>
             <div className="chart-legend">
               <span className="legend-item">
                 <span className="legend-swatch swatch-clearnet" aria-hidden="true" />
                 <span>Clearnet</span>
+              </span>
+              <span className="legend-item">
+                <span className="legend-swatch swatch-single" aria-hidden="true" />
+                <span>Nym single run</span>
               </span>
               <span className="legend-item">
                 <span className="legend-swatch swatch-p50" aria-hidden="true" />
@@ -196,7 +355,7 @@ export function RoutingReportDialog({
           <div className="chart-rows">
             {proof.ip && (
               <div className="chart-row">
-                <div className="chart-label">IP Echo (api.ipify.org)</div>
+                <div className="chart-label">IP Echo ({proof.ip.host}, n=1)</div>
                 <div className="chart-bars">
                   <div className="bar-track">
                     <div
@@ -206,14 +365,14 @@ export function RoutingReportDialog({
                   </div>
                   <div className="bar-track">
                     <div
-                      className="bar-fill bar-p50"
+                      className="bar-fill bar-single"
                       style={{ transform: `scaleX(${scale(proof.ip.viaNymMs)})` }}
                     />
                   </div>
                 </div>
                 <div className="chart-figures tabular">
                   <span className="fig-muted">{formatMs(proof.ip.directMs)} clearnet</span>
-                  <span className="fig-primary">{formatMs(proof.ip.viaNymMs)} Nym</span>
+                  <span className="fig-primary">{formatMs(proof.ip.viaNymMs)} Nym (single run)</span>
                 </div>
               </div>
             )}
@@ -222,7 +381,10 @@ export function RoutingReportDialog({
               <div key={flow.name} className="chart-row">
                 <div className="chart-label">{flow.name}</div>
                 <div className="chart-bars">
-                  <div className="bar-track bar-track-blocked" title="Direct clearnet RPC intentionally blocked fail-closed">
+                  <div
+                    className="bar-track bar-track-blocked"
+                    title="Direct clearnet RPC intentionally blocked fail-closed"
+                  >
                     <span className="bar-blocked-label">Direct clearnet RPC blocked</span>
                   </div>
                   <div className="bar-track">
@@ -237,9 +399,13 @@ export function RoutingReportDialog({
                   </div>
                 </div>
                 <div className="chart-figures tabular">
-                  <span className="fig-muted">0 direct leaks</span>
+                  <span className="fig-muted">
+                    {flow.completed}/{proof.targetRuns} ok, {metrics.unexpectedSockets.length} unexpected
+                  </span>
                   <span className="fig-primary">
-                    {formatMs(flow.p50)} / {formatMs(flow.p95)}
+                    {flow.p50 !== null && flow.p95 !== null
+                      ? `${formatMs(flow.p50)} / ${formatMs(flow.p95)}`
+                      : 'No completed run'}
                   </span>
                 </div>
               </div>
@@ -247,11 +413,12 @@ export function RoutingReportDialog({
           </div>
 
           <p className="chart-footnote">
-            Nearest rank across n=3 completed runs (p95 equals maximum). Direct BSC/opBNB RPC calls are blocked by design; only api.ipify.org has a post-run clearnet baseline (+{formatMs(proof.ip?.deltaMs)}).
+            Nearest rank across completed saved Node runs (requested n={proof.targetRuns}; for n=3, p95 equals maximum). Direct BSC/opBNB RPC calls were blocked fail-closed; only{' '}
+            {proof.ip ? `${proof.ip.host} ran a single post-run clearnet baseline (+${formatMs(proof.ip.deltaMs)}).` : 'no post-run clearnet baseline was recorded.'}
           </p>
         </section>
 
-        {/* Bypass Prevention Proof */}
+        {/* Bypass Prevention Proof (Node Saved Audit + Live Browser Session) */}
         <section className="report-section" aria-label="Bypass prevention proof">
           <div className="section-head-row">
             <h3 className="section-title">
@@ -260,9 +427,33 @@ export function RoutingReportDialog({
             </h3>
           </div>
 
-          <div className="proof-banner proof-banner-emerald">
-            <CheckCircleIcon className="banner-icon" />
-            <span>fetch, XHR, sendBeacon, EventSource: Fail-Closed Verified</span>
+          <div
+            className={
+              browserBannerTone === 'emerald'
+                ? 'proof-banner proof-banner-emerald'
+                : browserBannerTone === 'warn'
+                  ? 'proof-banner proof-banner-warn'
+                  : 'proof-banner proof-banner-neutral'
+            }
+          >
+            {browserBannerTone === 'emerald' ? (
+              <CheckCircleIcon className="banner-icon" />
+            ) : (
+              <BanIcon className="banner-icon" />
+            )}
+            <span>{browserBannerText}</span>
+          </div>
+
+          <div className="api-status-grid" aria-label="Browser egress API verification states">
+            {ALL_EGRESS_APIS.map((api) => {
+              const st = perApiDisplay[api]
+              return (
+                <div key={api} className={`api-status-chip api-status-${st}`}>
+                  <code>{api}</code>
+                  <span>{formatApiStateLabel(st)}</span>
+                </div>
+              )
+            })}
           </div>
 
           <div className="receipt-list">
@@ -270,20 +461,24 @@ export function RoutingReportDialog({
               <div key={r.host} className="receipt-item">
                 <BanIcon className="receipt-icon" />
                 <span>
-                  Node audit blocked direct <code>{r.host}</code> in{' '}
-                  <strong className="tabular">{r.decisionMs.toFixed(3)} ms</strong>
+                  Saved Node audit blocked direct <code>{r.host}</code> in{' '}
+                  <strong className="tabular">{formatDecisionMs(r.decisionMs, 3)}</strong>
                 </span>
               </div>
             ))}
-            {browserReceipts.length > 0 && (
+            {sessionBlocks > 0 && browserReceipts[0] && (
               <div className="receipt-item">
                 <BanIcon className="receipt-icon" />
                 <span>
-                  Live browser guard blocked{' '}
-                  <strong className="tabular">{browserReceipts.length}</strong> egress calls (latest:{' '}
-                  <code>{browserReceipts[0].api}</code> to <code>{browserReceipts[0].host}</code> in{' '}
+                  Browser guard blocked{' '}
+                  <strong className="tabular">{sessionBlocks}</strong> session calls
+                  {sessionBlocks > browserReceipts.length
+                    ? ` (recent ${browserReceipts.length} retained)`
+                    : ''}{' '}
+                  (latest: <code>{browserReceipts[0].api}</code> to{' '}
+                  <code>{browserReceipts[0].host}</code> in{' '}
                   <strong className="tabular">
-                    {browserReceipts[0].decisionMs < 0.01 ? '<0.01' : browserReceipts[0].decisionMs.toFixed(2)} ms
+                    {formatDecisionMs(browserReceipts[0].decisionMs, 2)}
                   </strong>
                   )
                 </span>
@@ -294,32 +489,57 @@ export function RoutingReportDialog({
 
         {/* Export Controls */}
         <div className="report-actions">
-          <button type="button" className="btn-dark" onClick={handleExportMd}>
+          <button
+            type="button"
+            className="btn-dark"
+            onClick={handleExportMd}
+            disabled={!canExportVerified}
+            title="Includes saved Node audit, browser session receipts, and SHA-256 status"
+          >
             <DownloadIcon className="btn-icon" />
-            <span>Export ROUTING_REPORT.md</span>
+            <span>Export Combined MD</span>
           </button>
-          <button type="button" className="btn-secondary" onClick={handleExportJson}>
-            <span>Export JSON Proof</span>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={handleExportJson}
+            disabled={!canExportVerified}
+            title="Verbatim saved Node routing_proof.json SSOT"
+          >
+            <span>Export Node SSOT JSON</span>
           </button>
-          {downloadNote && (
+          {!canExportVerified && (
+            <span className="download-note download-note-warn" role="status">
+              Verified exports paused until SSOT integrity and PASS verdict succeed.
+            </span>
+          )}
+          {canExportVerified && downloadNote && (
             <span className="download-note" role="status">
               {downloadNote}
             </span>
           )}
         </div>
 
-        {/* Clearnet Bootstrap Exceptions & Verification Hashes */}
+        {/* Clearnet Bootstrap Exceptions, Allowed Policy, Observed Sockets & Verification Hashes */}
         <details className="scope-details">
           <summary className="scope-summary">
-            <span>Clearnet Bootstrap Exceptions &amp; Verification Hashes</span>
+            <span>Exceptions, Observed Sockets &amp; Verification Hashes</span>
             <ChevronRightIcon className="disclosure-chevron" />
           </summary>
           <div className="scope-body">
             <div className="hash-grid">
               <div>
-                <span className="hash-label">SSOT SHA-256 ({shaMatch ? 'verified match' : 'verifying'})</span>
-                <code className="hash-code">{sha256Hex ?? EXPECTED_SSOT_SHA256}</code>
+                <span className="hash-label">SSOT SHA-256 ({shaStatusLabel})</span>
+                <code className="hash-code">
+                  {sha256Hex ?? `Not computed (expected: ${EXPECTED_SSOT_SHA256})`}
+                </code>
               </div>
+              {resolvedShaStatus === 'mismatch' && (
+                <div>
+                  <span className="hash-label">Expected SSOT SHA-256</span>
+                  <code className="hash-code">{EXPECTED_SSOT_SHA256}</code>
+                </div>
+              )}
               {proof.ip && (
                 <>
                   <div>
@@ -327,7 +547,9 @@ export function RoutingReportDialog({
                     <code className="hash-code">{proof.ip.direct}</code>
                   </div>
                   <div>
-                    <span className="hash-label">Nym Exit IP HMAC-SHA256 (different: {String(proof.ip.different)})</span>
+                    <span className="hash-label">
+                      Nym Exit IP HMAC-SHA256 (different: {String(proof.ip.different)})
+                    </span>
                     <code className="hash-code">{proof.ip.viaNym}</code>
                   </div>
                 </>
@@ -336,12 +558,35 @@ export function RoutingReportDialog({
 
             <div className="ledger-block">
               <span className="hash-label">
-                Outbound Traffic Ledger (setup {formatMs(proof.setupMs, 1)}, Node {proof.node}, {shortHex(proof.timestamp, 19, 0)})
+                Observed Node TCP Sockets ({proof.sockets.length} recorded, {metrics.appPhaseSocketCount} in app phase, Node {proof.node}, {proof.timestamp})
+              </span>
+              <ul className="ledger-list">
+                {proof.sockets.map((sock, idx) => (
+                  <li key={`${sock.phase}-${sock.host}-${sock.port}-${idx}`}>
+                    <span className="route-tag route-clearnet">{sock.phase}</span>
+                    <code>
+                      {sock.host}:{sock.port}
+                    </code>
+                    <span className="ledger-reason">{sock.kind}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="ledger-block">
+              <span className="hash-label">
+                Declared Route Policy (allowed candidates, setup {formatMs(proof.setupMs, 1)})
               </span>
               <ul className="ledger-list">
                 {proof.ledger.map((item, idx) => (
                   <li key={`${item.route}-${item.kind}-${idx}`}>
-                    <span className={item.route === 'mixnet' ? 'route-tag route-mixnet' : 'route-tag route-clearnet'}>
+                    <span
+                      className={
+                        item.route === 'mixnet'
+                          ? 'route-tag route-mixnet'
+                          : 'route-tag route-clearnet'
+                      }
+                    >
                       {item.route}
                     </span>
                     <code>{item.destination}</code>

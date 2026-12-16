@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 const WEB_DIR = resolve(process.cwd())
 const CHROME_PATH = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
 const PROFILE_DIR = resolve(WEB_DIR, '.e2e-chrome-profile')
+const DOWNLOAD_DIR = resolve(WEB_DIR, '.e2e-downloads')
 const PREVIEW_PORT = 4174
 const CDP_PORT = 9226
 const BASE_URL = `http://127.0.0.1:${PREVIEW_PORT}/`
+const EXPECTED_SSOT_SHA256 = '0541805715a2e24e3ba931a9300a8fcaaa0994e2d83a414ef6f13fddac38f8f5'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -24,6 +27,18 @@ async function waitForHttp(url, timeoutMs = 15000) {
     await sleep(200)
   }
   throw new Error(`Timeout waiting for ${url}`)
+}
+
+async function waitForFile(filePath, timeoutMs = 8000) {
+  const start = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    if (existsSync(filePath)) {
+      const data = readFileSync(filePath)
+      if (data.length > 0) return data
+    }
+    await sleep(120)
+  }
+  throw new Error(`Timeout waiting for downloaded file: ${filePath}`)
 }
 
 class CdpClient {
@@ -80,14 +95,20 @@ class CdpClient {
 
 async function main() {
   rmSync(PROFILE_DIR, { recursive: true, force: true })
+  rmSync(DOWNLOAD_DIR, { recursive: true, force: true })
   mkdirSync(PROFILE_DIR, { recursive: true })
+  mkdirSync(DOWNLOAD_DIR, { recursive: true })
 
   // Start Vite preview server on built dist/
-  const server = spawn('npx.cmd', ['vite', 'preview', '--host', '127.0.0.1', '--port', String(PREVIEW_PORT), '--strictPort'], {
-    cwd: WEB_DIR,
-    stdio: 'pipe',
-    shell: true,
-  })
+  const server = spawn(
+    'npx.cmd',
+    ['vite', 'preview', '--host', '127.0.0.1', '--port', String(PREVIEW_PORT), '--strictPort'],
+    {
+      cwd: WEB_DIR,
+      stdio: 'pipe',
+      shell: true,
+    },
+  )
 
   // Start headless Chrome
   const chrome = spawn(
@@ -106,6 +127,7 @@ async function main() {
   )
 
   const summary = {
+    ALL_3_TIERS_PASS: false,
     pass1: {},
     pass2: {},
     pass3: {},
@@ -134,6 +156,11 @@ async function main() {
     await cdp.send('Runtime.enable')
     await cdp.send('Network.enable')
     await cdp.send('DOM.enable')
+    await cdp.send('Browser.setDownloadBehavior', {
+      behavior: 'allow',
+      downloadPath: DOWNLOAD_DIR,
+      eventsEnabled: true,
+    })
 
     cdp.on('Runtime.exceptionThrown', (p) => {
       summary.pageErrors.push(p.exceptionDetails?.text || JSON.stringify(p))
@@ -175,7 +202,7 @@ async function main() {
       })()`)
     }
 
-    // ==================== PASS 1: MACRO (1440x900 + 390x844) ====================
+    // ==================== PASS 1: MACRO (1440x900) ====================
     await setViewport(1440, 900, false)
     await cdp.send('Page.navigate', { url: BASE_URL })
     await sleep(900)
@@ -183,18 +210,27 @@ async function main() {
     const initialCheck = await cdp.eval(`(() => {
       const h1 = document.querySelector('h1')?.textContent?.trim();
       const body = document.body.innerText;
+      const svgText = document.querySelector('.topology-svg')?.textContent || '';
       return {
         h1,
         hasBnbBalance: body.includes('3.0992 BNB'),
         hasClearnetHash: body.includes('3bfaf2d0...4d218'),
         hasNymHash: body.includes('b33fa48f...4796d'),
         hasBlock: body.includes('139,639,432'),
+        hasConceptualLabel: svgText.includes('Conceptual 5-Hop Nym Sphinx Path'),
+        hasSavedNodeRun: svgText.includes('Saved Node run'),
+        noFakeConnected: !svgText.includes('Connected'),
+        walletNoOpbnb: svgText.includes('BSC 56 RPC') && !svgText.includes('opBNB'),
       };
     })()`)
     assert.equal(initialCheck.hasBnbBalance, true, 'Missing real 3.0992 BNB balance')
     assert.equal(initialCheck.hasClearnetHash, true, 'Missing Clearnet IP hash')
     assert.equal(initialCheck.hasNymHash, true, 'Missing Nym IP hash')
     assert.equal(initialCheck.hasBlock, true, 'Missing real BSC block number')
+    assert.equal(initialCheck.hasConceptualLabel, true, 'Missing conceptual topology label (P0-1)')
+    assert.equal(initialCheck.hasSavedNodeRun, true, 'Missing Saved Node run label (P0-1)')
+    assert.equal(initialCheck.noFakeConnected, true, 'Topology still falsely claims Connected (P0-1)')
+    assert.equal(initialCheck.walletNoOpbnb, true, 'Wallet Shield topology must not show opBNB (P1-2)')
 
     const layout1440 = await checkLayout('1440x900')
     assert.equal(layout1440.overflowX, false, `Overflow at 1440: ${JSON.stringify(layout1440)}`)
@@ -203,6 +239,28 @@ async function main() {
     const shot1440 = resolve(WEB_DIR, 'preview-veilrpc-1440.png')
     await cdp.screenshot(shot1440)
     summary.screenshots.push(shot1440)
+
+    // P0-2 check: Open Routing Report BEFORE any browser check runs and verify Not Run state (never Verified!)
+    await cdp.eval(`(() => {
+      const btn = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Routing Report');
+      btn.click();
+    })()`)
+    await sleep(300)
+    const unrunDialogCheck = await cdp.eval(`(() => {
+      const d = document.querySelector('dialog');
+      const banner = d?.querySelector('.proof-banner')?.textContent?.trim() || '';
+      const chips = [...(d?.querySelectorAll('.api-status-chip') || [])].map(c => c.textContent?.trim());
+      return { open: Boolean(d?.open), banner, chips };
+    })()`)
+    assert.equal(unrunDialogCheck.open, true)
+    assert.ok(unrunDialogCheck.banner.includes('Not Run'), `Unrun banner must show Not Run: ${unrunDialogCheck.banner}`)
+    assert.equal(unrunDialogCheck.chips.length, 4)
+    assert.ok(
+      unrunDialogCheck.chips.every((c) => c.includes('Not Run')),
+      `All 4 API chips must be Not Run before probe: ${JSON.stringify(unrunDialogCheck.chips)}`,
+    )
+    await cdp.eval(`document.querySelector('.dialog-close-btn').click()`)
+    await sleep(200)
 
     // Click Simulate Clearnet Leak
     await cdp.eval(`(() => {
@@ -223,16 +281,21 @@ async function main() {
     await cdp.screenshot(shotLeak)
     summary.screenshots.push(shotLeak)
 
-    // Run Live Browser Mixnet Probe
+    // Click Run Browser Guard & SSOT Check (2 targets x 4 APIs = 8 checks)
     await cdp.eval(`(() => {
-      const btn = [...document.querySelectorAll('button')].find(b => b.textContent.includes('Run Live Browser Mixnet Probe'));
+      const btn = [...document.querySelectorAll('button')].find(b => b.textContent.includes('Run Browser Guard & SSOT Check'));
       btn.click();
     })()`)
-    await sleep(450)
+    await sleep(500)
     const probeText = await cdp.eval(`document.querySelector('.probe-status')?.textContent?.trim() || ''`)
-    assert.ok(probeText.includes('8/8 egress calls blocked') && probeText.includes('SSOT SHA-256 verified'), `Probe failed: ${probeText}`)
+    assert.ok(
+      probeText.includes('8/8 calls blocked across 2 RPC hosts') &&
+        probeText.includes('SSOT SHA-256 verified') &&
+        probeText.includes('no live browser Nym tunnel'),
+      `Probe status failed: ${probeText}`,
+    )
 
-    // Open Routing Report Dialog & test exports
+    // Open Routing Report Dialog & inspect post-check state + details + real downloads
     await cdp.eval(`(() => {
       const btn = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Routing Report');
       btn.click();
@@ -241,40 +304,82 @@ async function main() {
     const dialogCheck = await cdp.eval(`(() => {
       const d = document.querySelector('dialog');
       const txt = d?.innerText || '';
+      const chips = [...(d?.querySelectorAll('.api-status-chip') || [])].map(c => c.textContent?.trim());
       return {
         open: Boolean(d?.open),
-        hasShielded: txt.includes('3/3 Flows Shielded'),
-        hasIpEcho: txt.includes('455 ms clearnet') && txt.includes('7,551 ms Nym'),
-        hasBypassProof: txt.includes('fetch, XHR, sendBeacon, EventSource'),
+        hasShielded: txt.includes('3/3 Flows Shielded, 0 Leaks'),
+        hasSingleRunIp: txt.includes('455 ms clearnet') && txt.includes('7,551 ms Nym (single run)'),
+        hasMatrixVerified: txt.includes('Browser guard matrix verified: 8/8 calls blocked'),
         hasNodeReceipt: txt.includes('bsc-rpc.publicnode.com'),
+        hasSessionBlocks12: txt.includes('Browser guard blocked 12 session calls'),
+        chips,
       };
     })()`)
     assert.equal(dialogCheck.open, true)
     assert.equal(dialogCheck.hasShielded, true)
-    assert.equal(dialogCheck.hasIpEcho, true)
-    assert.equal(dialogCheck.hasBypassProof, true)
+    assert.equal(dialogCheck.hasSingleRunIp, true)
+    assert.equal(dialogCheck.hasMatrixVerified, true)
     assert.equal(dialogCheck.hasNodeReceipt, true)
+    assert.equal(dialogCheck.hasSessionBlocks12, true)
+    assert.ok(
+      dialogCheck.chips.every((c) => c.includes('Verified')),
+      `All 4 API chips should be Verified after 8/8 matrix: ${JSON.stringify(dialogCheck.chips)}`,
+    )
 
+    // Capture crisp report screenshot before expanding details
     const shotReport = resolve(WEB_DIR, 'preview-veilrpc-report.png')
     await cdp.screenshot(shotReport)
     summary.screenshots.push(shotReport)
 
-    // Click Export ROUTING_REPORT.md and Export JSON Proof
+    // Expand details inside dialog and verify P1-2 (Observed Sockets vs Declared Policy) & P2-2 (no duplicate ISO timestamp)
+    await cdp.eval(`document.querySelector('dialog .scope-summary').click()`)
+    await sleep(150)
+    const detailsCheck = await cdp.eval(`(() => {
+      const txt = document.querySelector('dialog .scope-body')?.innerText || '';
+      const isoMatches = txt.match(/2026-12-16T07:13:28/g) || [];
+      return {
+        hasObservedSockets: txt.includes('Observed Node TCP Sockets (6 recorded'),
+        hasDeclaredPolicy: txt.includes('Declared Route Policy (allowed candidates'),
+        isoOccurrences: isoMatches.length,
+        hasExactIso: txt.includes('2026-12-16T07:13:28.615Z'),
+        noDuplicateIso: !txt.includes('2026-12-16T07:13:28...2026-12-16'),
+      };
+    })()`)
+    assert.equal(detailsCheck.hasObservedSockets, true)
+    assert.equal(detailsCheck.hasDeclaredPolicy, true)
+    assert.equal(detailsCheck.hasExactIso, true)
+    assert.equal(detailsCheck.noDuplicateIso, true)
+    assert.equal(detailsCheck.isoOccurrences, 1)
+
+    // P1-5: Real file download verification via CDP download path!
     await cdp.eval(`(() => {
-      const mdBtn = [...document.querySelectorAll('dialog button')].find(b => b.textContent.includes('Export ROUTING_REPORT.md'));
+      const mdBtn = [...document.querySelectorAll('dialog button')].find(b => b.textContent.includes('Export Combined MD'));
       mdBtn.click();
     })()`)
-    await sleep(150)
-    const mdExportNote = await cdp.eval(`document.querySelector('.download-note')?.textContent?.trim() || ''`)
-    assert.equal(mdExportNote, 'Downloaded ROUTING_REPORT.md')
+    const mdFilePath = resolve(DOWNLOAD_DIR, 'ROUTING_REPORT.md')
+    const mdBytes = await waitForFile(mdFilePath)
+    const mdContent = mdBytes.toString('utf8')
+    assert.ok(mdContent.includes(EXPECTED_SSOT_SHA256), 'Exported MD missing SSOT SHA-256')
+    assert.ok(mdContent.includes('(verified match in browser)'), 'Exported MD missing verified match label')
+    assert.ok(mdContent.includes('| wallet_metadata_shield | 3 / 3 | 8408.76 | 13071.35 | 4662.60 |'), 'Exported MD missing Wallet latency row')
+    assert.ok(mdContent.includes('| defi_quote_simulation | 3 / 3 | 3940.28 | 7737.69 | 3797.41 |'), 'Exported MD missing DeFi latency row')
+    assert.ok(mdContent.includes('| contract_safety_agent | 3 / 3 | 3987.36 | 9570.44 | 5583.08 |'), 'Exported MD missing Contract latency row')
+    assert.ok(mdContent.includes('Total browser session blocks: 12'), 'Exported MD missing exact 12 browser session blocks')
+    assert.ok(mdContent.includes('Browser matrix check status: **verified** (8/8 blocked'), 'Exported MD missing verified 8/8 matrix summary')
 
     await cdp.eval(`(() => {
-      const jsonBtn = [...document.querySelectorAll('dialog button')].find(b => b.textContent.includes('Export JSON Proof'));
+      const jsonBtn = [...document.querySelectorAll('dialog button')].find(b => b.textContent.includes('Export Node SSOT JSON'));
       jsonBtn.click();
     })()`)
-    await sleep(150)
-    const jsonExportNote = await cdp.eval(`document.querySelector('.download-note')?.textContent?.trim() || ''`)
-    assert.equal(jsonExportNote, 'Downloaded routing_proof.json')
+    const jsonFilePath = resolve(DOWNLOAD_DIR, 'routing_proof.json')
+    const jsonBytes = await waitForFile(jsonFilePath)
+    const jsonSha256 = createHash('sha256').update(jsonBytes).digest('hex')
+    assert.equal(jsonBytes.length, 25411, `Exported JSON byte length mismatch: ${jsonBytes.length}`)
+    assert.equal(jsonSha256, EXPECTED_SSOT_SHA256, `Exported JSON SHA-256 mismatch: ${jsonSha256}`)
+    const parsedExportedJson = JSON.parse(jsonBytes.toString('utf8'))
+    assert.equal(parsedExportedJson.verdict, 'PASS')
+    assert.equal(parsedExportedJson.receipts.length, 2)
+    assert.equal(parsedExportedJson.sockets.length, 6)
 
     // Close dialog via Close button
     await cdp.eval(`document.querySelector('.dialog-close-btn').click()`)
@@ -282,10 +387,24 @@ async function main() {
     const dialogClosed = await cdp.eval(`Boolean(document.querySelector('dialog')?.open)`)
     assert.equal(dialogClosed, false)
 
-    summary.pass1 = { initialCheck, layout1440, leakState, probeText, dialogCheck, exportsVerified: true }
+    summary.pass1 = {
+      initialCheck,
+      layout1440,
+      unrunDialogVerified: true,
+      leakState,
+      probeText,
+      dialogCheck,
+      detailsCheck,
+      exportsVerified: {
+        mdBytes: mdBytes.length,
+        jsonBytes: jsonBytes.length,
+        jsonSha256,
+      },
+    }
 
-    // ==================== PASS 2: MESO (Flow transitions, Run 1/2/3, Custom Host, Address, Details, Reset) ====================
+    // ==================== PASS 2: MESO ====================
     const flowResults = {}
+    const topologyByFlow = {}
     for (const label of ['DeFi Quote', 'Contract Agent', 'Wallet Shield']) {
       await cdp.eval(`(() => {
         const btn = [...document.querySelectorAll('.flow-tab')].find(b => b.textContent.trim() === ${JSON.stringify(label)});
@@ -293,9 +412,16 @@ async function main() {
       })()`)
       await sleep(150)
       flowResults[label] = await cdp.eval(`document.querySelector('.inspector-surface').innerText`)
+      topologyByFlow[label] = await cdp.eval(`document.querySelector('.topology-svg').textContent || ''`)
     }
     assert.ok(flowResults['DeFi Quote'].includes('4.2791 USDT'), 'DeFi Quote missing real USDT amount')
+    assert.ok(flowResults['DeFi Quote'].includes('Latest-State Gas Est.') && flowResults['DeFi Quote'].includes('32,273 gas (latest, unsigned)'), 'DeFi Quote missing latest-state gas label (P2-3)')
+    assert.ok(!topologyByFlow['DeFi Quote'].includes('opBNB'), 'DeFi Quote topology must not include opBNB (P1-2)')
+
     assert.ok(flowResults['Contract Agent'].includes('3,124 B') && flowResults['Contract Agent'].includes('2,041 B'), 'Contract Agent missing real codeBytes')
+    assert.ok(flowResults['Contract Agent'].includes('Implementation Slot (BSC / opBNB)'), 'Contract Agent missing Implementation Slot label (P2-3)')
+    assert.equal((topologyByFlow['Contract Agent'].match(/opBNB/g) || []).length, 1, 'Contract Agent topology must show opBNB once (P1-2)')
+
     assert.ok(flowResults['Wallet Shield'].includes('3.0992 BNB'), 'Wallet Shield restoration failed')
 
     // Switch Run 1 -> Run 2 -> Run 3
@@ -310,7 +436,6 @@ async function main() {
     await cdp.eval(`document.querySelectorAll('.run-pill')[2].click()`)
     await sleep(120)
 
-    // Test custom bypass host
     const setInputAndSubmit = async (val) => {
       await cdp.eval(`(() => {
         const input = document.getElementById('custom-guard-input');
@@ -325,16 +450,36 @@ async function main() {
     }
 
     const customHostFb = await setInputAndSubmit('https://rpc.ankr.com/bsc')
-    assert.ok(customHostFb.includes('Fail-closed blocked 4/4 browser APIs to rpc.ankr.com'), `Custom host test failed: ${customHostFb}`)
+    assert.ok(customHostFb.includes('Browser guard blocked 4/4 APIs to rpc.ankr.com'), `Custom host test failed: ${customHostFb}`)
 
     const validAddrFb = await setInputAndSubmit('0x10ed43c718714eb63d5aa57b78b54704e256024e')
-    assert.ok(validAddrFb.includes('Valid EVM address'), `Valid EVM test failed: ${validAddrFb}`)
+    assert.ok(
+      validAddrFb.includes('Address format check only') && validAddrFb.includes('No live RPC request was sent'),
+      `Valid EVM format check failed: ${validAddrFb}`,
+    )
 
-    // Toggle Inspector <details>
+    // P2-1: Clipboard unavailable fallback check
+    const manualCopyCheck = await cdp.eval(`(async () => {
+      const orig = navigator.clipboard;
+      Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+      document.querySelector('.address-chip').click();
+      await new Promise(r => setTimeout(r, 80));
+      const manualInput = document.getElementById('manual-address-copy');
+      const val = manualInput ? manualInput.value : '';
+      const hasCheckPath = Boolean(document.querySelector('.address-chip path[d*="m5 12.5"]'));
+      Object.defineProperty(navigator, 'clipboard', { value: orig, configurable: true });
+      return { hasManualInput: Boolean(manualInput), val, hasCheckPath };
+    })()`)
+    assert.equal(manualCopyCheck.hasManualInput, true, 'Manual copy fallback input did not render when clipboard unavailable')
+    assert.equal(manualCopyCheck.val, '0x8894e0a0c962cb723c1976a4421c95949be2d4e3')
+    assert.equal(manualCopyCheck.hasCheckPath, false, 'Checkmark must NOT render when clipboard write fails/unavailable')
+
+    // Toggle Inspector <details> and verify P1-2 separation
     await cdp.eval(`document.querySelector('.inspector-surface summary').click()`)
     await sleep(120)
-    const detailsOpen = await cdp.eval(`document.querySelector('.inspector-surface details').open`)
-    assert.equal(detailsOpen, true)
+    const inspectorScopeText = await cdp.eval(`document.querySelector('.inspector-surface .scope-body')?.innerText || ''`)
+    assert.ok(inspectorScopeText.includes('Pre-tunnel bootstrap exceptions'), 'Missing pre-tunnel bootstrap section')
+    assert.ok(inspectorScopeText.includes('Post-run IP comparison'), 'Missing post-run IP comparison section')
     await cdp.eval(`document.querySelector('.inspector-surface summary').click()`)
     await sleep(100)
 
@@ -344,10 +489,24 @@ async function main() {
     const afterReset = await cdp.eval(`document.getElementById('custom-guard-input').value`)
     assert.equal(afterReset, '')
 
-    summary.pass2 = { flowsVerified: true, runSwitchingVerified: true, customHostFb, validAddrFb, resetVerified: true }
+    summary.pass2 = {
+      flowsVerified: true,
+      runSwitchingVerified: true,
+      customHostFb,
+      validAddrFb,
+      manualCopyCheck,
+      resetVerified: true,
+    }
 
     // ==================== PASS 3: MICRO / ADVERSARIAL + 390x844 + 360x800 ====================
-    const adversarialCases = ['', '   ', '%E0%A4%A', '<img src=x onerror=alert(1)>', 'javascript:alert(1)']
+    const adversarialCases = [
+      '',
+      '   ',
+      '%E0%A4%A',
+      '<img src=x onerror=alert(1)>',
+      'javascript:alert(1)',
+      '/relative/path',
+    ]
     const adversarialFeedback = []
     for (const payload of adversarialCases) {
       const fb = await setInputAndSubmit(payload)
@@ -392,6 +551,7 @@ async function main() {
     assert.equal(summary.pageErrors.length, 0, `Page errors: ${JSON.stringify(summary.pageErrors)}`)
     assert.equal(summary.httpErrors.length, 0, `HTTP errors: ${JSON.stringify(summary.httpErrors)}`)
 
+    summary.ALL_3_TIERS_PASS = true
     console.log(JSON.stringify(summary, null, 2))
     ws.close()
   } finally {
@@ -407,6 +567,7 @@ async function main() {
     killTree(server.pid)
     await sleep(300)
     try { rmSync(PROFILE_DIR, { recursive: true, force: true }) } catch {}
+    try { rmSync(DOWNLOAD_DIR, { recursive: true, force: true }) } catch {}
   }
   process.exit(0)
 }

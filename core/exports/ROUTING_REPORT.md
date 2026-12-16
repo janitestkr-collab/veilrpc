@@ -43,6 +43,6 @@ Global fetch blocks configured RPC hosts. net.client.socket observes new TCP att
 | defi_quote_simulation | 3 / 3 | 3940.28 | 7737.69 | 3797.41 |
 | contract_safety_agent | 3 / 3 | 3987.36 | 9570.44 | 5583.08 |
 
-Nearest rank on completed runs only. With three runs p95 is the maximum. Every RPC stays inside Nym. Direct RPC baselines are unavailable by design. Only the echo has a direct comparison.
+Nearest rank on completed runs only. With three runs p95 is the maximum. In this Node audit run, the monitored sockets showed no direct connections to the configured RPC hosts. Only the IP echo had a direct comparison. No direct RPC latency was measured.
 
 The JSON contains individual request batches, read-only snapshots and exact timings. Empty proxy slots and short log windows do not establish contract safety.

@@ -421,7 +421,11 @@ export function markdown(r: Report) {
       )
     }),
     '',
-    'Nearest rank on completed runs only. With three runs p95 is the maximum. Every RPC stays inside Nym. Direct RPC baselines are unavailable by design. Only the echo has a direct comparison.',
+    'Nearest rank on completed runs only. With three runs p95 is the maximum. ' +
+      (r.verdict === 'PASS'
+        ? 'In this Node audit run, the monitored sockets showed no direct connections to the configured RPC hosts. Only the IP echo had a direct comparison.'
+        : 'This Node audit run was incomplete.') +
+      ' No direct RPC latency was measured.',
     ...names.flatMap((n) =>
       r.flows[n].samples.flatMap((s, i) =>
         s.error ? ['- ' + n + ' trial ' + (i + 1) + ' · ' + s.error] : [],

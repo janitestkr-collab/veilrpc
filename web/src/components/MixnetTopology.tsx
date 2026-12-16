@@ -1,6 +1,14 @@
 import { BanIcon, ShieldCheckIcon } from './Icons'
 import type { BrowserLeakReceipt } from '../engine/browserLeakGuard'
-import { formatMs, shortHex, type FlowKey, type RoutingProof } from '../engine/ssotFormatters'
+import {
+  deriveProofMetrics,
+  formatDecisionMs,
+  formatMs,
+  shortHex,
+  type FlowKey,
+  type RoutingProof,
+  type ShaStatus,
+} from '../engine/ssotFormatters'
 
 interface MixnetTopologyProps {
   proof: RoutingProof
@@ -8,12 +16,42 @@ interface MixnetTopologyProps {
   leakFlashKey: number
   lastReceipt: BrowserLeakReceipt | null
   totalBlockedCount: number
+  ssotValid?: boolean
+  shaStatus?: ShaStatus
 }
 
-const FLOW_RPC_META: Record<FlowKey, { label: string; chain: string }> = {
-  wallet_metadata_shield: { label: 'BNB Smart Chain', chain: 'BSC 56' },
-  defi_quote_simulation: { label: 'BNB Smart Chain', chain: 'PancakeSwap V2' },
-  contract_safety_agent: { label: 'BSC and opBNB', chain: 'Chains 56 and 204' },
+function getRpcDestinationMeta(
+  activeFlow: FlowKey,
+  observedNetworks: readonly ('bsc' | 'opbnb')[],
+): { line1: string; line2: string; ariaChain: string } {
+  const hasBsc = observedNetworks.includes('bsc')
+  const hasOpbnb = observedNetworks.includes('opbnb')
+  if (hasBsc && hasOpbnb) {
+    return {
+      line1: 'BSC (56) and',
+      line2: 'opBNB (204) RPC',
+      ariaChain: 'BNB Smart Chain (56) and opBNB (204) RPC',
+    }
+  }
+  if (hasOpbnb && !hasBsc) {
+    return {
+      line1: 'opBNB Mainnet',
+      line2: 'Chain 204 RPC',
+      ariaChain: 'opBNB (204) RPC',
+    }
+  }
+  if (activeFlow === 'contract_safety_agent') {
+    return {
+      line1: 'BSC (56) and',
+      line2: 'opBNB (204) RPC',
+      ariaChain: 'BNB Smart Chain (56) and opBNB (204) RPC',
+    }
+  }
+  return {
+    line1: 'BNB Smart Chain',
+    line2: 'BSC 56 RPC',
+    ariaChain: 'BNB Smart Chain (56) RPC',
+  }
 }
 
 export function MixnetTopology({
@@ -22,12 +60,36 @@ export function MixnetTopology({
   leakFlashKey,
   lastReceipt,
   totalBlockedCount,
+  ssotValid = true,
+  shaStatus = 'verified',
 }: MixnetTopologyProps) {
+  const metrics = deriveProofMetrics(proof)
   const flowSummary = proof.flows[activeFlow]
-  const rpcMeta = FLOW_RPC_META[activeFlow]
-  const clearnetHash = proof.ip ? shortHex(proof.ip.direct, 8, 5) : 'unverified'
-  const nymHash = proof.ip ? shortHex(proof.ip.viaNym, 8, 5) : 'unverified'
+  const flowNetworks = metrics.flowStats[activeFlow]?.networks ?? []
+  const rpcMeta = getRpcDestinationMeta(activeFlow, flowNetworks)
+  const clearnetHash = proof.ip ? shortHex(proof.ip.direct, 8, 5) : 'unrecorded'
+  const nymHash = proof.ip ? shortHex(proof.ip.viaNym, 8, 5) : 'unrecorded'
   const leakActive = leakFlashKey > 0
+
+  const integrityTrusted =
+    ssotValid &&
+    metrics.isCompletePass &&
+    shaStatus !== 'mismatch' &&
+    shaStatus !== 'error'
+
+  const integrityFullyVerified = integrityTrusted && shaStatus === 'verified'
+
+  const shieldedTag = !ssotValid
+    ? 'Invalid SSOT'
+    : shaStatus === 'mismatch'
+      ? 'Digest Mismatch'
+      : shaStatus === 'error'
+        ? 'Hash Error'
+        : !metrics.isCompletePass
+          ? `${proof.verdict}`
+          : integrityFullyVerified
+            ? '0 Observed RPC Leaks'
+            : 'Checking Digest'
 
   return (
     <div className="topology-block">
@@ -36,7 +98,7 @@ export function MixnetTopology({
           className="topology-svg"
           viewBox="0 0 904 232"
           role="img"
-          aria-label="5-hop Nym Sphinx mixnet routing diagram from Browser Wallet through Fail-Closed Leak Guard to BNB Smart Chain and opBNB RPC"
+          aria-label={`Conceptual 5-hop Nym Sphinx mixnet routing diagram for saved Node audit run with browser fail-closed leak guard to ${rpcMeta.ariaChain}`}
         >
           <defs>
             <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
@@ -47,7 +109,7 @@ export function MixnetTopology({
             </marker>
           </defs>
 
-          {/* Dashed Nym 5-Hop Sphinx Mixnet enclosure */}
+          {/* Dashed Conceptual Nym 5-Hop Sphinx Mixnet enclosure */}
           <rect
             x="338"
             y="36"
@@ -57,7 +119,7 @@ export function MixnetTopology({
             className="svg-mixnet-frame"
           />
           <text x="522" y="59" textAnchor="middle" className="svg-frame-label">
-            Nym 5-Hop Sphinx Mixnet
+            Conceptual 5-Hop Nym Sphinx Path (saved Node run)
           </text>
 
           {/* Main horizontal connectors */}
@@ -73,7 +135,7 @@ export function MixnetTopology({
           {/* Exit to BNB Chain RPC */}
           <line x1="696" y1="94" x2="730" y2="94" className="svg-line-emerald" markerEnd="url(#arrow-emerald)" />
 
-          {/* Animated 60fps GPU-composited Sphinx packet traveling across the 5-hop rail */}
+          {/* Animated 60fps GPU-composited Sphinx packet illustrating conceptual path */}
           <g className="sphinx-rail" aria-hidden="true">
             <circle cx="312" cy="94" r="3.6" className="sphinx-packet sphinx-packet-a" />
             <circle cx="312" cy="94" r="3.6" className="sphinx-packet sphinx-packet-b" />
@@ -96,7 +158,7 @@ export function MixnetTopology({
             />
           )}
 
-          {/* Node 1: Browser Wallet / viem */}
+          {/* Node 1: Saved Node Audit Client / viem (never claims live browser wallet connection) */}
           <g transform="translate(12, 48)">
             <rect width="126" height="84" rx="12" className="svg-node-card" />
             <g transform="translate(14, 19)" className="svg-icon-muted">
@@ -104,9 +166,11 @@ export function MixnetTopology({
               <path d="M12.5 9.5H17" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
               <path d="M4 4V2.8A1.4 1.4 0 0 1 5.4 1.5h6.6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
             </g>
-            <text x="38" y="33" className="svg-node-title">Browser Wallet</text>
-            <text x="38" y="49" className="svg-node-title">/ viem</text>
-            <text x="38" y="69" className="svg-node-meta">Connected</text>
+            <text x="38" y="33" className="svg-node-title">Node Audit</text>
+            <text x="38" y="49" className="svg-node-title">viem Client</text>
+            <text x="38" y="69" className="svg-node-meta">
+              {integrityTrusted ? 'Saved Node run' : 'Unverified run'}
+            </text>
           </g>
 
           {/* Node 2: Fail-Closed Leak Guard */}
@@ -129,10 +193,10 @@ export function MixnetTopology({
             </g>
             <text x="40" y="36" className="svg-node-title">Fail-Closed</text>
             <text x="40" y="53" className="svg-node-title">Leak Guard</text>
-            <text x="40" y="75" className="svg-node-accent-meta">Active filter</text>
+            <text x="40" y="75" className="svg-node-accent-meta">Browser active</text>
           </g>
 
-          {/* 5 Sphinx Hop Pills */}
+          {/* Conceptual 5 Sphinx Hop Pills */}
           <g transform="translate(350, 76)">
             <rect width="56" height="36" rx="18" className="svg-hop-pill" />
             <text x="28" y="22" textAnchor="middle" className="svg-hop-text">Entry</text>
@@ -154,23 +218,23 @@ export function MixnetTopology({
             <text x="38" y="22" textAnchor="middle" className="svg-hop-text">Exit Gate</text>
           </g>
 
-          {/* Node 4: BNB Smart Chain / opBNB RPC */}
+          {/* Node 4: Flow-specific BNB Chain RPC */}
           <g transform="translate(734, 48)">
             <rect width="158" height="88" rx="12" className="svg-node-card" />
             <g transform="translate(13, 19)" className="svg-icon-bnb">
               <path d="m9 1.5 4.2 4.2-1.6 1.6L9 4.7 6.4 7.3 4.8 5.7 9 1.5Zm0 15-4.2-4.2 1.6-1.6L9 13.3l2.6-2.6 1.6 1.6L9 16.5ZM1.5 9l1.6-1.6L4.7 9l-1.6 1.6L1.5 9Zm11.8 0 1.6-1.6L16.5 9l-1.6 1.6L13.3 9ZM9 7.1 10.9 9 9 10.9 7.1 9 9 7.1Z" />
             </g>
-            <text x="36" y="32" className="svg-node-title">{rpcMeta.label}</text>
-            <text x="36" y="48" className="svg-node-title">/ opBNB RPC</text>
-            <text x="36" y="69" className="svg-node-emerald-meta">
-              {formatMs(flowSummary.p50Ms)} p50
+            <text x="36" y="32" className="svg-node-title">{rpcMeta.line1}</text>
+            <text x="36" y="48" className="svg-node-title">{rpcMeta.line2}</text>
+            <text x="36" y="69" className={flowSummary.p50Ms !== null ? 'svg-node-emerald-meta' : 'svg-node-meta'}>
+              {flowSummary.p50Ms !== null ? `${formatMs(flowSummary.p50Ms)} p50` : 'No completed run'}
             </text>
           </g>
 
           {/* Deflected Crimson Pill */}
           <g transform="translate(222, 169)">
             <rect
-              width="274"
+              width="314"
               height="38"
               rx="10"
               className={leakActive ? 'svg-blocked-pill svg-blocked-pill-hot' : 'svg-blocked-pill'}
@@ -181,25 +245,31 @@ export function MixnetTopology({
             </g>
             <text x="36" y="23" className="svg-blocked-text">
               {lastReceipt
-                ? `Bypass Blocked (${lastReceipt.decisionMs < 0.01 ? '<0.01' : lastReceipt.decisionMs.toFixed(2)} ms)`
-                : `Clearnet Bypass Blocked (${totalBlockedCount} receipts)`}
+                ? `Bypass Blocked (${formatDecisionMs(lastReceipt.decisionMs, 2)}, ${totalBlockedCount} total)`
+                : `Clearnet Bypass Blocked (${proof.receipts.length} Node receipts)`}
             </text>
           </g>
         </svg>
       </div>
 
       {/* Privacy Delta Strip directly beneath topology */}
-      <div className="privacy-delta-strip" aria-label="Source IP privacy delta">
+      <div className="privacy-delta-strip" aria-label="Saved Node audit source IP privacy delta">
         <div className="delta-pill delta-pill-exposed">
           <BanIcon className="pill-icon" />
-          <span>Clearnet IP Exposed</span>
+          <span>Saved Clearnet IP</span>
           <code className="mono-chip">{clearnetHash}</code>
         </div>
-        <div className="delta-pill delta-pill-shielded">
+        <div
+          className={
+            integrityTrusted && metrics.ipDifferent
+              ? 'delta-pill delta-pill-shielded'
+              : 'delta-pill delta-pill-exposed'
+          }
+        >
           <ShieldCheckIcon className="pill-icon" />
-          <span>Nym Exit IP Shielded</span>
+          <span>{metrics.ipDifferent ? 'Saved Nym Exit IP' : 'Nym Exit IP Unverified'}</span>
           <code className="mono-chip">{nymHash}</code>
-          <span className="pill-tag">0 Leaks</span>
+          <span className="pill-tag">{shieldedTag}</span>
         </div>
       </div>
     </div>

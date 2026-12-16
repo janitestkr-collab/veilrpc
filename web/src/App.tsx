@@ -4,16 +4,27 @@ import { MixnetTopology } from './components/MixnetTopology'
 import { PrivateInspector } from './components/PrivateInspector'
 import { RoutingReportDialog } from './components/RoutingReportDialog'
 import {
+  createInitialMatrixStatus,
+  DEFAULT_PROBE_TARGETS,
   installBrowserLeakGuard,
   type BrowserGuardHandle,
   type BrowserLeakReceipt,
+  type MatrixProbeStatus,
+  type TargetLeakProbeReport,
 } from './engine/browserLeakGuard'
 import {
   computeSha256Hex,
+  deriveProofMetrics,
   EXPECTED_SSOT_SHA256,
+  formatDecisionMs,
   type FlowKey,
+  type ShaVerification,
 } from './engine/ssotFormatters'
-import { RAW_ROUTING_PROOF_JSON, ROUTING_PROOF } from './engine/ssotLoader'
+import {
+  RAW_ROUTING_PROOF_JSON,
+  ROUTING_PROOF,
+  ROUTING_PROOF_VALIDATION,
+} from './engine/ssotLoader'
 
 const FLOW_TABS: ReadonlyArray<{ key: FlowKey; label: string }> = [
   { key: 'wallet_metadata_shield', label: 'Wallet Shield' },
@@ -32,18 +43,30 @@ export function App() {
   const [reportOpen, setReportOpen] = useState<boolean>(false)
   const [leakFlashKey, setLeakFlashKey] = useState<number>(0)
   const [browserReceipts, setBrowserReceipts] = useState<BrowserLeakReceipt[]>([])
-  const [sha256Hex, setSha256Hex] = useState<string | null>(null)
+  const [totalSessionBlocks, setTotalSessionBlocks] = useState<number>(0)
+  const [shaVerification, setShaVerification] = useState<ShaVerification>({
+    status: 'checking',
+    digest: null,
+    expected: EXPECTED_SSOT_SHA256,
+    error: null,
+  })
   const [probeBusy, setProbeBusy] = useState<boolean>(false)
   const [probeResult, setProbeResult] = useState<ProbeResult | null>(null)
+  const [matrixStatus, setMatrixStatus] = useState<MatrixProbeStatus>(() =>
+    createInitialMatrixStatus(DEFAULT_PROBE_TARGETS.length),
+  )
+  const [lastTargetReport, setLastTargetReport] = useState<TargetLeakProbeReport | null>(null)
   const [simulating, setSimulating] = useState<boolean>(false)
 
   const guardRef = useRef<BrowserGuardHandle | null>(null)
+  const proofMetrics = deriveProofMetrics(ROUTING_PROOF)
 
   useEffect(() => {
     const guard = installBrowserLeakGuard(window)
     guardRef.current = guard
     const unsub = guard.subscribe(() => {
       setBrowserReceipts(guard.receipts())
+      setTotalSessionBlocks(guard.totalSessionBlocks())
     })
     return () => {
       unsub()
@@ -56,10 +79,31 @@ export function App() {
     let active = true
     computeSha256Hex(RAW_ROUTING_PROOF_JSON)
       .then((digest) => {
-        if (active) setSha256Hex(digest)
+        if (!active) return
+        if (digest === EXPECTED_SSOT_SHA256) {
+          setShaVerification({
+            status: 'verified',
+            digest,
+            expected: EXPECTED_SSOT_SHA256,
+            error: null,
+          })
+        } else {
+          setShaVerification({
+            status: 'mismatch',
+            digest,
+            expected: EXPECTED_SSOT_SHA256,
+            error: 'Computed SHA-256 differs from expected SSOT digest',
+          })
+        }
       })
-      .catch(() => {
-        if (active) setSha256Hex(null)
+      .catch((err: unknown) => {
+        if (!active) return
+        setShaVerification({
+          status: 'error',
+          digest: null,
+          expected: EXPECTED_SSOT_SHA256,
+          error: err instanceof Error ? err.message : 'Unable to compute SHA-256 in browser',
+        })
       })
     return () => {
       active = false
@@ -75,22 +119,43 @@ export function App() {
         activeFlow === 'contract_safety_agent'
           ? 'https://opbnb-mainnet-rpc.bnbchain.org/'
           : 'https://bsc-rpc.publicnode.com/'
-      await guard.simulateLeak(targetUrl)
+      const report = await guard.probeTarget(targetUrl)
+      setLastTargetReport(report)
       setBrowserReceipts(guard.receipts())
-      setLeakFlashKey((k) => k + 1)
+      setTotalSessionBlocks(guard.totalSessionBlocks())
+      if (report.blockedCount > 0) {
+        setLeakFlashKey((k) => k + 1)
+      }
+      if (report.status === 'error') {
+        setProbeResult({
+          tone: 'warn',
+          summary: `Browser guard simulation error on ${report.targetHost}: ${report.errorCount} API check(s) failed (${report.blockedCount}/${report.totalChecks} blocked).`,
+        })
+      }
+    } catch (err: unknown) {
+      setProbeResult({
+        tone: 'warn',
+        summary: `Browser leak simulation failed: ${err instanceof Error ? err.message : 'unknown error'}.`,
+      })
     } finally {
       setSimulating(false)
     }
   }, [activeFlow, simulating])
 
-  const handleTestBypassHost = useCallback(async (url: string) => {
+  const handleTestBypassHost = useCallback(async (url: string): Promise<TargetLeakProbeReport> => {
     const guard = guardRef.current
-    if (!guard) return []
+    if (!guard) {
+      throw new Error('Browser leak guard not initialized')
+    }
     guard.addBlockedHost(url)
-    const receipts = await guard.simulateLeak(url)
+    const report = await guard.probeTarget(url)
+    setLastTargetReport(report)
     setBrowserReceipts(guard.receipts())
-    setLeakFlashKey((k) => k + 1)
-    return receipts
+    setTotalSessionBlocks(guard.totalSessionBlocks())
+    if (report.blockedCount > 0) {
+      setLeakFlashKey((k) => k + 1)
+    }
+    return report
   }, [])
 
   const handleResetCustom = useCallback(() => {
@@ -99,39 +164,109 @@ export function App() {
     guard.resetCustomHosts()
     guard.clearReceipts()
     setBrowserReceipts([])
+    setTotalSessionBlocks(0)
     setLeakFlashKey(0)
     setProbeResult(null)
+    setMatrixStatus(createInitialMatrixStatus(DEFAULT_PROBE_TARGETS.length))
+    setLastTargetReport(null)
   }, [])
 
-  const handleRunLiveBrowserProbe = useCallback(async () => {
+  const handleRunBrowserGuardCheck = useCallback(async () => {
     const guard = guardRef.current
     if (!guard || probeBusy) return
     setProbeBusy(true)
+    // Always clear any prior passing result before executing a fresh check
+    setProbeResult(null)
+    setMatrixStatus(createInitialMatrixStatus(DEFAULT_PROBE_TARGETS.length))
+
     try {
-      const bscReceipts = await guard.simulateLeak('https://bsc-rpc.publicnode.com/')
-      const opReceipts = await guard.simulateLeak('https://opbnb-mainnet-rpc.bnbchain.org/')
-      const all = [...bscReceipts, ...opReceipts]
-      const maxMs = Math.max(...all.map((r) => r.decisionMs))
-      const liveSha = await computeSha256Hex(RAW_ROUTING_PROOF_JSON)
-      setSha256Hex(liveSha)
+      const matrix = await guard.probeMatrix(DEFAULT_PROBE_TARGETS)
+      setMatrixStatus(matrix)
       setBrowserReceipts(guard.receipts())
-      setLeakFlashKey((k) => k + 1)
+      setTotalSessionBlocks(guard.totalSessionBlocks())
+      if (matrix.blockedCalls > 0) {
+        setLeakFlashKey((k) => k + 1)
+      }
+
+      let nextSha: ShaVerification
+      try {
+        const liveSha = await computeSha256Hex(RAW_ROUTING_PROOF_JSON)
+        nextSha =
+          liveSha === EXPECTED_SSOT_SHA256
+            ? { status: 'verified', digest: liveSha, expected: EXPECTED_SSOT_SHA256, error: null }
+            : {
+                status: 'mismatch',
+                digest: liveSha,
+                expected: EXPECTED_SSOT_SHA256,
+                error: 'Computed SHA-256 differs from expected SSOT digest',
+              }
+      } catch (err: unknown) {
+        nextSha = {
+          status: 'error',
+          digest: null,
+          expected: EXPECTED_SSOT_SHA256,
+          error: err instanceof Error ? err.message : 'Unable to compute SHA-256 in browser',
+        }
+      }
+      setShaVerification(nextSha)
 
       const wasmReady = typeof WebAssembly === 'object' && typeof WebSocket === 'function'
-      const shaOk = liveSha === EXPECTED_SSOT_SHA256
+      const maxLabel =
+        matrix.maxDecisionMs !== null ? ` (max ${formatDecisionMs(matrix.maxDecisionMs, 3)})` : ''
+      const shaLabel =
+        nextSha.status === 'verified'
+          ? 'SSOT SHA-256 verified'
+          : nextSha.status === 'mismatch'
+            ? 'SSOT SHA-256 MISMATCH'
+            : 'SSOT SHA-256 computation error'
+      const ssotOk = ROUTING_PROOF_VALIDATION.ok && proofMetrics.isCompletePass
+
+      if (matrix.overall === 'verified' && nextSha.status === 'verified' && ssotOk) {
+        setProbeResult({
+          tone: 'ok',
+          summary: `Browser guard & SSOT check verified: ${matrix.blockedCalls}/${matrix.totalChecks} calls blocked across ${matrix.targets.length} RPC hosts${maxLabel}, ${shaLabel}, ${wasmReady ? 'WASM/WS APIs present' : 'WASM/WS unavailable'} (no live browser Nym tunnel; on-chain data from saved Node audit).`,
+        })
+      } else if (matrix.overall === 'error') {
+        setProbeResult({
+          tone: 'warn',
+          summary: `Browser guard check failed: ${matrix.errorCalls} API error(s), ${matrix.blockedCalls}/${matrix.totalChecks} blocked${maxLabel}, ${shaLabel}.`,
+        })
+      } else if (matrix.overall === 'unsupported') {
+        setProbeResult({
+          tone: 'warn',
+          summary: `Browser guard APIs unsupported in this runtime (0/${matrix.totalChecks} available), ${shaLabel}.`,
+        })
+      } else if (matrix.overall === 'partial') {
+        setProbeResult({
+          tone: 'warn',
+          summary: `Partial browser guard check: ${matrix.blockedCalls}/${matrix.totalChecks} blocked, ${matrix.unsupportedCalls} unsupported${maxLabel}, ${shaLabel}.`,
+        })
+      } else {
+        setProbeResult({
+          tone: 'warn',
+          summary: `Blocked ${matrix.blockedCalls}/${matrix.totalChecks} browser egress calls${maxLabel}, but ${!ssotOk ? 'saved Node SSOT proof is incomplete or invalid' : shaLabel}.`,
+        })
+      }
+    } catch (err: unknown) {
       setProbeResult({
-        tone: shaOk ? 'ok' : 'warn',
-        summary: shaOk
-          ? `Live browser probe passed: 8/8 egress calls blocked (max ${maxMs.toFixed(3)} ms), SSOT SHA-256 verified, ${wasmReady ? 'WASM/WS ready for @nymproject/mix-fetch' : 'WASM unavailable'} (on-chain snapshots sourced from live Nym audit).`
-          : `Blocked 8/8 egress calls (max ${maxMs.toFixed(3)} ms), but SSOT digest differed from expected.`,
+        tone: 'warn',
+        summary: `Browser guard & SSOT check failed: ${err instanceof Error ? err.message : 'unexpected error'}.`,
       })
     } finally {
       setProbeBusy(false)
     }
-  }, [probeBusy])
+  }, [probeBusy, proofMetrics.isCompletePass])
 
   const lastReceipt = browserReceipts[0] ?? null
-  const totalBlockedCount = ROUTING_PROOF.receipts.length + browserReceipts.length
+  const totalBlockedCount = ROUTING_PROOF.receipts.length + totalSessionBlocks
+
+  const hintText = !ROUTING_PROOF_VALIDATION.ok
+    ? 'Saved Node SSOT failed structural validation. Review report details before trusting metrics.'
+    : shaVerification.status === 'mismatch'
+      ? 'Saved Node SSOT SHA-256 mismatch detected in browser. Verified status is disabled.'
+      : shaVerification.status === 'error'
+        ? 'Browser SHA-256 verification could not run in this environment.'
+        : `Inspecting saved Node audit run (${ROUTING_PROOF.timestamp.slice(0, 10)}, ${ROUTING_PROOF.verdict}). Run the local browser guard & SHA-256 file check.`
 
   return (
     <div className="app-shell">
@@ -182,11 +317,11 @@ export function App() {
 
       <main className="studio-main">
         <div className="studio-container">
-          <section className="stage-column" aria-label="Mixnet routing topology">
+          <section className="stage-column" aria-label="Conceptual mixnet routing topology">
             <div className="hero-heading-group">
               <h1 className="hero-title">Private BNB Chain RPC over Nym Mixnet</h1>
               <p className="hero-subtitle">
-                Wallet, DeFi quote, and contract reads route through 5 Sphinx hops while clearnet RPC leaks block fail-closed.
+                Inspect saved Node audit snapshots from Nym mixnet runs alongside this browser&apos;s fail-closed clearnet leak guard.
               </p>
             </div>
 
@@ -196,26 +331,26 @@ export function App() {
               leakFlashKey={leakFlashKey}
               lastReceipt={lastReceipt}
               totalBlockedCount={totalBlockedCount}
+              ssotValid={ROUTING_PROOF_VALIDATION.ok}
+              shaStatus={shaVerification.status}
             />
 
             <div className="probe-bar">
               <button
                 type="button"
                 className="btn-secondary probe-btn"
-                onClick={() => void handleRunLiveBrowserProbe()}
+                onClick={() => void handleRunBrowserGuardCheck()}
                 disabled={probeBusy}
               >
                 <ActivityIcon className="btn-icon" />
-                <span>{probeBusy ? 'Running Live Probe' : 'Run Live Browser Mixnet Probe'}</span>
+                <span>{probeBusy ? 'Running Guard Check' : 'Run Browser Guard & SSOT Check'}</span>
               </button>
               {probeResult ? (
                 <p className={`probe-status probe-status-${probeResult.tone}`} role="status">
                   {probeResult.summary}
                 </p>
               ) : (
-                <p className="probe-hint">
-                  Live Nym audit verified on {ROUTING_PROOF.timestamp.slice(0, 10)} across BSC and opBNB with zero clearnet RPC leaks.
-                </p>
+                <p className="probe-hint">{hintText}</p>
               )}
             </div>
           </section>
@@ -227,8 +362,11 @@ export function App() {
             onSelectRun={setSelectedRun}
             onTestBypassHost={handleTestBypassHost}
             onResetCustom={handleResetCustom}
-            sha256Hex={sha256Hex}
+            sha256Hex={shaVerification.digest}
+            shaStatus={shaVerification.status}
+            ssotValid={ROUTING_PROOF_VALIDATION.ok}
             browserReceiptCount={browserReceipts.length}
+            totalSessionBlocks={totalSessionBlocks}
           />
         </div>
       </main>
@@ -239,7 +377,12 @@ export function App() {
         proof={ROUTING_PROOF}
         rawProofJson={RAW_ROUTING_PROOF_JSON}
         browserReceipts={browserReceipts}
-        sha256Hex={sha256Hex}
+        sha256Hex={shaVerification.digest}
+        shaStatus={shaVerification.status}
+        ssotValid={ROUTING_PROOF_VALIDATION.ok}
+        totalSessionBlocks={totalSessionBlocks}
+        matrixStatus={matrixStatus}
+        lastTargetReport={lastTargetReport}
       />
     </div>
   )
