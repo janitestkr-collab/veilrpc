@@ -1,3 +1,6 @@
 export * from './nymTransport.js'
 export * from './leakGuard.js'
 export * from './bnbFlows.js'
+export * from './trafficShaping.js'
+export * from './iprFailover.js'
+export type { RpcRead } from './rpcRequest.js'

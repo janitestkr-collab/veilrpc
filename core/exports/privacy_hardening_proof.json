@@ -1,0 +1,323 @@
+{
+  "version": 1,
+  "verification": "offline fixtures only; no live Nym or RPC calls",
+  "priorLiveAudit": {
+    "file": "routing_proof.json",
+    "sha256": "0541805715a2e24e3ba931a9300a8fcaaa0994e2d83a414ef6f13fddac38f8f5"
+  },
+  "rpcBodies": {
+    "encoding": "UTF-8",
+    "floorBytes": 4096,
+    "methods": [
+      {
+        "method": "eth_blockNumber",
+        "compactBytes": 63,
+        "paddedBytes": 4096
+      },
+      {
+        "method": "eth_getBalance",
+        "compactBytes": 115,
+        "paddedBytes": 4096
+      },
+      {
+        "method": "eth_call",
+        "compactBytes": 136,
+        "paddedBytes": 4096
+      },
+      {
+        "method": "eth_estimateGas",
+        "compactBytes": 134,
+        "paddedBytes": 4096
+      }
+    ],
+    "methodSpreadBytes": 0,
+    "methodVarianceBytesSquared": 0,
+    "methodBuckets": {
+      "4096": 4
+    },
+    "flowBuckets": {
+      "4096": 9
+    },
+    "flows": [
+      {
+        "name": "wallet_metadata_shield",
+        "reads": 11,
+        "methods": [
+          "eth_blockNumber",
+          "eth_call",
+          "eth_chainId",
+          "eth_getBalance"
+        ],
+        "batches": 2,
+        "compactRangeBytes": [
+          125,
+          1965
+        ],
+        "paddedBuckets": {
+          "4096": 2
+        },
+        "spreadBytes": 0
+      },
+      {
+        "name": "defi_quote_simulation",
+        "reads": 6,
+        "methods": [
+          "eth_blockNumber",
+          "eth_call",
+          "eth_chainId",
+          "eth_estimateGas"
+        ],
+        "batches": 3,
+        "compactRangeBytes": [
+          125,
+          1174
+        ],
+        "paddedBuckets": {
+          "4096": 3
+        },
+        "spreadBytes": 0
+      },
+      {
+        "name": "contract_safety_agent",
+        "reads": 12,
+        "methods": [
+          "eth_blockNumber",
+          "eth_chainId",
+          "eth_getCode",
+          "eth_getLogs",
+          "eth_getStorageAt"
+        ],
+        "batches": 4,
+        "compactRangeBytes": [
+          125,
+          785
+        ],
+        "paddedBuckets": {
+          "4096": 4
+        },
+        "spreadBytes": 0
+      }
+    ]
+  },
+  "jitter": {
+    "source": "injected deterministic sweep, no wall-clock or entropy measurement",
+    "minMs": 20,
+    "maxMs": 120,
+    "observedMinMs": 20,
+    "observedMaxMs": 120,
+    "distinctSamples": 101
+  },
+  "failover": {
+    "fixtureTimeoutMs": 10,
+    "matrix": [
+      {
+        "name": "healthy",
+        "result": "HTTP 200",
+        "attempts": [
+          {
+            "gateway": "A",
+            "outcome": "response",
+            "status": 200
+          }
+        ],
+        "rotatedGateways": [],
+        "skipped": [],
+        "clearnetAttempts": 0
+      },
+      {
+        "name": "timeout",
+        "result": "HTTP 200",
+        "attempts": [
+          {
+            "gateway": "A",
+            "outcome": "timeout",
+            "status": null
+          },
+          {
+            "gateway": "B",
+            "outcome": "response",
+            "status": 200
+          }
+        ],
+        "rotatedGateways": [
+          "B"
+        ],
+        "skipped": [],
+        "clearnetAttempts": 0
+      },
+      {
+        "name": "http502",
+        "result": "HTTP 200",
+        "attempts": [
+          {
+            "gateway": "A",
+            "outcome": "5xx",
+            "status": 502
+          },
+          {
+            "gateway": "B",
+            "outcome": "response",
+            "status": 200
+          }
+        ],
+        "rotatedGateways": [
+          "B"
+        ],
+        "skipped": [],
+        "clearnetAttempts": 0
+      },
+      {
+        "name": "transport",
+        "result": "HTTP 200",
+        "attempts": [
+          {
+            "gateway": "A",
+            "outcome": "transport",
+            "status": null
+          },
+          {
+            "gateway": "B",
+            "outcome": "response",
+            "status": 200
+          }
+        ],
+        "rotatedGateways": [
+          "B"
+        ],
+        "skipped": [],
+        "clearnetAttempts": 0
+      },
+      {
+        "name": "stale",
+        "result": "HTTP 200",
+        "attempts": [
+          {
+            "gateway": "B",
+            "outcome": "response",
+            "status": 200
+          }
+        ],
+        "rotatedGateways": [
+          "B"
+        ],
+        "skipped": [
+          {
+            "gateway": "A",
+            "reason": "stale"
+          }
+        ],
+        "clearnetAttempts": 0
+      },
+      {
+        "name": "notReady",
+        "result": "HTTP 200",
+        "attempts": [
+          {
+            "gateway": "A",
+            "outcome": "unhealthy",
+            "status": null
+          },
+          {
+            "gateway": "B",
+            "outcome": "response",
+            "status": 200
+          }
+        ],
+        "rotatedGateways": [
+          "B"
+        ],
+        "skipped": [],
+        "clearnetAttempts": 0
+      },
+      {
+        "name": "mixed",
+        "result": "HTTP 200",
+        "attempts": [
+          {
+            "gateway": "A",
+            "outcome": "5xx",
+            "status": 502
+          },
+          {
+            "gateway": "C",
+            "outcome": "response",
+            "status": 200
+          }
+        ],
+        "rotatedGateways": [
+          "C"
+        ],
+        "skipped": [
+          {
+            "gateway": "B",
+            "reason": "stale"
+          }
+        ],
+        "clearnetAttempts": 0
+      },
+      {
+        "name": "allDown",
+        "result": "FailClosedExhaustedError",
+        "attempts": [
+          {
+            "gateway": "A",
+            "outcome": "timeout",
+            "status": null
+          },
+          {
+            "gateway": "B",
+            "outcome": "5xx",
+            "status": 502
+          },
+          {
+            "gateway": "C",
+            "outcome": "transport",
+            "status": null
+          }
+        ],
+        "rotatedGateways": [
+          "B",
+          "C"
+        ],
+        "skipped": [],
+        "clearnetAttempts": 0
+      },
+      {
+        "name": "allStale",
+        "result": "FailClosedExhaustedError",
+        "attempts": [],
+        "rotatedGateways": [],
+        "skipped": [
+          {
+            "gateway": "A",
+            "reason": "stale"
+          },
+          {
+            "gateway": "B",
+            "reason": "stale"
+          }
+        ],
+        "clearnetAttempts": 0
+      },
+      {
+        "name": "http400",
+        "result": "HTTP 400",
+        "attempts": [
+          {
+            "gateway": "A",
+            "outcome": "response",
+            "status": 400
+          }
+        ],
+        "rotatedGateways": [],
+        "skipped": [],
+        "clearnetAttempts": 0
+      }
+    ]
+  },
+  "offlineObservation": {
+    "nativeFetchCalls": 0,
+    "socketEvents": 0,
+    "blockedRpcFetches": 0
+  }
+}
