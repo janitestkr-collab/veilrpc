@@ -794,7 +794,543 @@ test('P1-1A & P1-1B & P0-2 TSX render checks: strict checking-state gating, inva
         `MixnetTopology must short-circuit fail-closed for ${mut.name}`,
       )
     }
+
+    // 6. P1-1: Verify the 6 zero-throw / core-parity mutations also fail-closed across App, Inspector, Dialog, Topology with ZERO exceptions
+    const parityMutations: Array<{ name: string; build: () => unknown }> = [
+      {
+        name: 'sockets[0].phase = { toString: null }',
+        build: () => {
+          const c = structuredClone(proof) as unknown as { sockets: Array<Record<string, unknown>> }
+          c.sockets[0].phase = { toString: null }
+          return c
+        },
+      },
+      {
+        name: 'sockets[0].kind = { toString: null }',
+        build: () => {
+          const c = structuredClone(proof) as unknown as { sockets: Array<Record<string, unknown>> }
+          c.sockets[0].kind = { toString: null }
+          return c
+        },
+      },
+      {
+        name: 'directory socket phase = ["setup"]',
+        build: () => {
+          const c = structuredClone(proof) as unknown as { sockets: Array<Record<string, unknown>> }
+          c.sockets[0].phase = ['setup']
+          return c
+        },
+      },
+      {
+        name: 'bare date timestamp "2026-12-16"',
+        build: () => {
+          const c = structuredClone(proof) as unknown as Record<string, unknown>
+          c.timestamp = '2026-12-16'
+          return c
+        },
+      },
+      {
+        name: 'extra unknown flow key in flows',
+        build: () => {
+          const c = structuredClone(proof) as unknown as { flows: Record<string, unknown> }
+          c.flows.extra_unknown_flow = structuredClone(proof.flows.defi_quote_simulation)
+          return c
+        },
+      },
+      {
+        name: 'non-safe integer counts.Transfer = 1e17',
+        build: () => {
+          const c = structuredClone(proof) as unknown as {
+            flows: {
+              contract_safety_agent: {
+                samples: Array<{ result: Array<{ counts: { Transfer: number } }> }>
+              }
+            }
+          }
+          c.flows.contract_safety_agent.samples[0].result[0].counts.Transfer = 1e17
+          return c
+        },
+      },
+    ]
+
+    for (const mut of parityMutations) {
+      const badProof = mut.build()
+      const appHtml = renderToStaticMarkup(
+        createElement(App, {
+          proofInput: badProof,
+          rawProofJson: raw,
+        }),
+      )
+      assert.ok(
+        appHtml.includes('Saved Node Proof Rejected'),
+        `App must render fail-closed fallback without throwing for ${mut.name}`,
+      )
+    }
   } finally {
     await server.close()
+  }
+})
+
+test('P1-1: zero-throw core-parity validator rejects all 6 adversarial/non-parity inputs with valid:false and ZERO exceptions', () => {
+  const webJsonPath = resolve(process.cwd(), 'src/data/routingProof.json')
+  const raw = readFileSync(webJsonPath, 'utf8')
+  const baseline = JSON.parse(raw) as RoutingProof
+
+  const cases: Array<{ name: string; build: () => unknown }> = [
+    {
+      name: 'sockets[0].phase = { toString: null }',
+      build: () => {
+        const c = structuredClone(baseline) as unknown as { sockets: Array<Record<string, unknown>> }
+        c.sockets[0].phase = { toString: null }
+        return c
+      },
+    },
+    {
+      name: 'sockets[0].kind = { toString: null }',
+      build: () => {
+        const c = structuredClone(baseline) as unknown as { sockets: Array<Record<string, unknown>> }
+        c.sockets[0].kind = { toString: null }
+        return c
+      },
+    },
+    {
+      name: 'directory socket phase = ["setup"]',
+      build: () => {
+        const c = structuredClone(baseline) as unknown as { sockets: Array<Record<string, unknown>> }
+        c.sockets[0].phase = ['setup']
+        return c
+      },
+    },
+    {
+      name: 'bare date timestamp "2026-12-16"',
+      build: () => {
+        const c = structuredClone(baseline) as unknown as Record<string, unknown>
+        c.timestamp = '2026-12-16'
+        return c
+      },
+    },
+    {
+      name: 'extra unknown flow key in flows',
+      build: () => {
+        const c = structuredClone(baseline) as unknown as { flows: Record<string, unknown> }
+        c.flows.extra_unknown_flow = structuredClone(baseline.flows.defi_quote_simulation)
+        return c
+      },
+    },
+    {
+      name: 'Contract counts.Transfer = 1e17 (non-safe integer)',
+      build: () => {
+        const c = structuredClone(baseline) as unknown as {
+          flows: {
+            contract_safety_agent: {
+              samples: Array<{ result: Array<{ counts: { Transfer: number } }> }>
+            }
+          }
+        }
+        c.flows.contract_safety_agent.samples[0].result[0].counts.Transfer = 1e17
+        return c
+      },
+    },
+  ]
+
+  for (const tc of cases) {
+    const mutated = tc.build()
+    let result: ReturnType<typeof validateRoutingProof> | undefined
+    assert.doesNotThrow(() => {
+      result = validateRoutingProof(mutated)
+    }, `validateRoutingProof threw on ${tc.name}`)
+    assert.equal(result?.ok, false, `Expected ok:false for ${tc.name}`)
+    assert.ok((result?.issues.length ?? 0) > 0, `Expected non-empty issues for ${tc.name}`)
+
+    // Also ensure deriveProofMetrics never throws on { toString: null } payloads
+    assert.doesNotThrow(() => {
+      deriveProofMetrics(mutated as unknown as RoutingProof)
+    }, `deriveProofMetrics threw on ${tc.name}`)
+  }
+
+  // Additional safe-integer and strict ISO-8601 checks
+  {
+    const c = structuredClone(baseline) as unknown as {
+      flows: {
+        contract_safety_agent: {
+          samples: Array<{ result: Array<{ counts: { Approval: number } }> }>
+        }
+      }
+    }
+    c.flows.contract_safety_agent.samples[0].result[0].counts.Approval = 1e17
+    assert.equal(validateRoutingProof(c).ok, false)
+  }
+  {
+    const c = structuredClone(baseline) as unknown as Record<string, unknown>
+    c.targetRuns = 1e17
+    assert.equal(validateRoutingProof(c).ok, false)
+  }
+  {
+    const c = structuredClone(baseline) as unknown as Record<string, unknown>
+    c.timestamp = '2026-12-16T07:13:28'
+    assert.equal(validateRoutingProof(c).ok, false)
+  }
+})
+
+test('P0-2 async probe race guard: deferred SHA completion after BSC 3/4 error never overwrites body status, matrix, dialog, or Markdown with stale 8/8', async () => {
+  const { createElement } = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { createServer } = await import('vite')
+
+  const webJsonPath = resolve(process.cwd(), 'src/data/routingProof.json')
+  const raw = readFileSync(webJsonPath, 'utf8')
+  const proof = JSON.parse(raw) as RoutingProof
+  const realDigestHex = await computeSha256Hex(raw)
+  const realDigestBuf = await globalThis.crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(raw),
+  )
+
+  type VNode = { type: unknown; props: Record<string, unknown> }
+  const isVNode = (x: unknown): x is VNode =>
+    typeof x === 'object' && x !== null && 'type' in x && 'props' in x
+
+  const extractText = (node: unknown): string => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(extractText).join('')
+    if (isVNode(node)) return extractText(node.props.children)
+    return ''
+  }
+
+  const findVNode = (node: unknown, predicate: (v: VNode) => boolean): VNode | null => {
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const hit = findVNode(child, predicate)
+        if (hit) return hit
+      }
+      return null
+    }
+    if (!isVNode(node)) return null
+    if (predicate(node)) return node
+    return findVNode(node.props.children, predicate)
+  }
+
+  // Minimal in-memory React hook host to execute real App.tsx state/effects/refs
+  const slots: unknown[] = []
+  let cursor = 0
+  const pendingEffects: Array<{ idx: number; fn: () => void | (() => void) }> = []
+  const effectCleanups = new Map<number, () => void>()
+  const depsChanged = (prev: unknown[] | undefined, next: unknown[] | undefined) =>
+    !prev || !next || prev.length !== next.length || prev.some((v, i) => !Object.is(v, next[i]))
+
+  const mockReact = {
+    Fragment: Symbol('Fragment'),
+    createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({
+      type,
+      props: { ...(props ?? {}), children: children.length <= 1 ? children[0] : children },
+    }),
+    useState: <T,>(initial: T | (() => T)) => {
+      const idx = cursor++
+      if (!(idx in slots)) {
+        slots[idx] = typeof initial === 'function' ? (initial as () => T)() : initial
+      }
+      const setState = (next: T | ((prev: T) => T)) => {
+        slots[idx] =
+          typeof next === 'function' ? (next as (prev: T) => T)(slots[idx] as T) : next
+      }
+      return [slots[idx] as T, setState] as const
+    },
+    useRef: <T,>(initial: T) => {
+      const idx = cursor++
+      if (!(idx in slots)) {
+        slots[idx] = { current: initial }
+      }
+      return slots[idx] as { current: T }
+    },
+    useMemo: <T,>(fn: () => T, deps?: unknown[]) => {
+      const idx = cursor++
+      const prev = slots[idx] as { value: T; deps?: unknown[] } | undefined
+      if (!prev || depsChanged(prev.deps, deps)) {
+        const value = fn()
+        slots[idx] = { value, deps }
+        return value
+      }
+      return prev.value
+    },
+    useCallback: <T extends Function>(fn: T, deps?: unknown[]) => {
+      const idx = cursor++
+      const prev = slots[idx] as { fn: T; deps?: unknown[] } | undefined
+      if (!prev || depsChanged(prev.deps, deps)) {
+        slots[idx] = { fn, deps }
+        return fn
+      }
+      return prev.fn
+    },
+    useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+      const idx = cursor++
+      const prev = slots[idx] as { deps?: unknown[] } | undefined
+      if (!prev || depsChanged(prev.deps, deps)) {
+        slots[idx] = { deps }
+        pendingEffects.push({ idx, fn })
+      }
+    },
+  }
+
+  const jsxFactory = (type: unknown, props: Record<string, unknown>) => ({ type, props })
+  ;(globalThis as Record<string, unknown>).__VEILRPC_TEST_REACT__ = {
+    react: mockReact,
+    jsxRuntime: {
+      Fragment: mockReact.Fragment,
+      jsx: jsxFactory,
+      jsxs: jsxFactory,
+      jsxDEV: jsxFactory,
+    },
+  }
+
+  const mockReactPlugin = {
+    name: 'veilrpc-test-mock-react',
+    enforce: 'pre' as const,
+    resolveId(id: string) {
+      if (id === 'react') return '\0veilrpc-mock-react'
+      if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') {
+        return '\0veilrpc-mock-jsx-runtime'
+      }
+      return null
+    },
+    load(id: string) {
+      if (id === '\0veilrpc-mock-react') {
+        return [
+          'const r = globalThis.__VEILRPC_TEST_REACT__.react;',
+          'export const useState = r.useState;',
+          'export const useRef = r.useRef;',
+          'export const useMemo = r.useMemo;',
+          'export const useCallback = r.useCallback;',
+          'export const useEffect = r.useEffect;',
+          'export const createElement = r.createElement;',
+          'export const Fragment = r.Fragment;',
+          'export default r;',
+        ].join('\n')
+      }
+      if (id === '\0veilrpc-mock-jsx-runtime') {
+        return [
+          'const j = globalThis.__VEILRPC_TEST_REACT__.jsxRuntime;',
+          'export const Fragment = j.Fragment;',
+          'export const jsx = j.jsx;',
+          'export const jsxs = j.jsxs;',
+          'export const jsxDEV = j.jsxDEV;',
+        ].join('\n')
+      }
+      return null
+    },
+  }
+
+  const appServer = await createServer({
+    root: process.cwd(),
+    logLevel: 'silent',
+    plugins: [mockReactPlugin],
+    ssr: { noExternal: ['react', 'react/jsx-runtime', 'react/jsx-dev-runtime'] },
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom',
+  })
+  const realRenderServer = await createServer({
+    root: process.cwd(),
+    logLevel: 'silent',
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom',
+  })
+
+  const { env } = createMockBrowserEnv()
+  const prevWindow = (globalThis as Record<string, unknown>).window
+  const originalDigest = globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle)
+  let deferredShaResolve: ((buf: ArrayBuffer) => void) | null = null
+  let digestCalledResolve: (() => void) | null = null
+  const resetDeferredSha = () => {
+    deferredShaResolve = null
+    return new Promise<void>((res) => {
+      digestCalledResolve = res
+    })
+  }
+  let digestCalledPromise = resetDeferredSha()
+
+  try {
+    ;(globalThis as Record<string, unknown>).window = env
+    globalThis.crypto.subtle.digest = (async (algorithm: AlgorithmIdentifier, data: BufferSource) => {
+      if (digestCalledResolve) {
+        const notify = digestCalledResolve
+        digestCalledResolve = null
+        notify()
+        return new Promise<ArrayBuffer>((resolve) => {
+          deferredShaResolve = resolve
+        })
+      }
+      return originalDigest(algorithm, data)
+    }) as typeof globalThis.crypto.subtle.digest
+
+    const [{ App }, { RoutingReportDialog: RealRoutingReportDialog }] = await Promise.all([
+      appServer.ssrLoadModule('/src/App.tsx'),
+      realRenderServer.ssrLoadModule('/src/components/RoutingReportDialog.tsx'),
+    ])
+
+    const renderApp = () => {
+      cursor = 0
+      const tree = App({
+        proofInput: proof,
+        rawProofJson: raw,
+        initialShaVerification: {
+          status: 'verified',
+          digest: realDigestHex,
+          expected: EXPECTED_SSOT_SHA256,
+          error: null,
+        },
+      })
+      while (pendingEffects.length > 0) {
+        const eff = pendingEffects.shift()!
+        effectCleanups.get(eff.idx)?.()
+        const cleanup = eff.fn()
+        if (typeof cleanup === 'function') {
+          effectCleanups.set(eff.idx, cleanup)
+        }
+      }
+      return tree
+    }
+
+    let tree = renderApp()
+
+    // Step 1: Start full 8/8 guard check; pause inside computeSha256Hex after 8/8 matrix finishes
+    const fullCheckBtn = findVNode(
+      tree,
+      (n) => n.type === 'button' && extractText(n).includes('Run Browser Guard & SSOT Check'),
+    )
+    assert.ok(fullCheckBtn, 'Run Browser Guard & SSOT Check button must exist')
+    ;(fullCheckBtn.props.onClick as () => void)()
+    await digestCalledPromise
+    assert.ok(deferredShaResolve, 'Deferred SHA digest must be pending after 8/8 matrix')
+
+    // Step 2: While SHA is pending, simulate fetch bypass regression and trigger BSC 3/4 error
+    env.fetch = (async () => new Response('leaked', { status: 200 })) as typeof fetch
+    tree = renderApp()
+    const simBtn = findVNode(
+      tree,
+      (n) => n.type === 'button' && extractText(n).includes('Simulate Clearnet Leak'),
+    )
+    assert.ok(simBtn, 'Simulate Clearnet Leak button must exist')
+    ;(simBtn.props.onClick as () => void)()
+    await new Promise((r) => setTimeout(r, 25))
+
+    // Verify 3/4 failure is active before deferred SHA resolves
+    tree = renderApp()
+    const preStatusNode = findVNode(tree, (n) => n.type === 'p' && n.props.role === 'status')
+    assert.ok(preStatusNode, 'Body status must show BSC 3/4 failure before SHA resolves')
+    assert.ok(extractText(preStatusNode).includes('3/4 blocked'))
+
+    // Step 3: Resolve the stale deferred SHA promise from the earlier 8/8 check
+    deferredShaResolve!(realDigestBuf)
+    await new Promise((r) => setTimeout(r, 25))
+
+    // Step 4: Assert body status, matrix, dialog banner/chips, and Markdown ALL remain on 3/4 failure with ZERO stale 8/8
+    tree = renderApp()
+    const postStatusNode = findVNode(tree, (n) => n.type === 'p' && n.props.role === 'status')
+    assert.ok(postStatusNode, 'Body status must remain visible after stale SHA resolves')
+    const bodyStatusText = extractText(postStatusNode)
+    assert.equal(postStatusNode.props.className, 'probe-status probe-status-warn')
+    assert.ok(bodyStatusText.includes('bsc-rpc.publicnode.com'), `Unexpected body status: ${bodyStatusText}`)
+    assert.ok(bodyStatusText.includes('3/4 blocked'), `Unexpected body status: ${bodyStatusText}`)
+    assert.ok(!bodyStatusText.includes('8/8'), `Stale 8/8 leaked into body status: ${bodyStatusText}`)
+    assert.ok(
+      !bodyStatusText.includes('check verified'),
+      `Stale verified text leaked into body status: ${bodyStatusText}`,
+    )
+
+    // Ensure full-check button is no longer stuck busy
+    const postFullCheckBtn = findVNode(
+      tree,
+      (n) => n.type === 'button' && extractText(n).includes('Run Browser Guard & SSOT Check'),
+    )
+    assert.ok(postFullCheckBtn, 'Full check button must return to idle label')
+    assert.equal(postFullCheckBtn.props.disabled, false)
+
+    // Extract live RoutingReportDialog props directly from App's rendered tree
+    const dialogNode = findVNode(
+      tree,
+      (n) => typeof n.type === 'function' && 'matrixStatus' in n.props && 'lastTargetReport' in n.props,
+    )
+    assert.ok(dialogNode, 'RoutingReportDialog node must exist in App tree')
+    const dialogMatrix = dialogNode.props.matrixStatus as { overall: string; blockedCalls: number }
+    const dialogLastReport = dialogNode.props.lastTargetReport as {
+      status: string
+      blockedCount: number
+      errorCount: number
+      targetHost: string
+    }
+    assert.equal(dialogMatrix.overall, 'not_run')
+    assert.equal(dialogMatrix.blockedCalls, 0)
+    assert.equal(dialogLastReport.status, 'error')
+    assert.equal(dialogLastReport.blockedCount, 3)
+    assert.equal(dialogLastReport.errorCount, 1)
+    assert.equal(dialogLastReport.targetHost, 'bsc-rpc.publicnode.com')
+
+    // Render real RoutingReportDialog with App's exact post-race state
+    const dialogHtml = renderToStaticMarkup(
+      createElement(RealRoutingReportDialog, {
+        ...(dialogNode.props as Record<string, unknown>),
+        open: true,
+      }),
+    )
+    assert.ok(dialogHtml.includes('proof-banner-warn'))
+    assert.ok(dialogHtml.includes('3/4 blocked'))
+    assert.ok(dialogHtml.includes('api-status-error'))
+    assert.ok(!dialogHtml.includes('8/8 calls blocked'))
+    assert.ok(!dialogHtml.includes('api-status-verified'))
+
+    // Export Markdown with App's exact post-race state
+    const md = buildRoutingReportMarkdown(
+      proof,
+      dialogNode.props.browserReceipts as Parameters<typeof buildRoutingReportMarkdown>[1],
+      dialogNode.props.sha256Hex as string | null,
+      {
+        totalSessionBlocks: dialogNode.props.totalSessionBlocks as number,
+        shaStatus: dialogNode.props.shaStatus as 'verified',
+        matrixStatus: dialogNode.props.matrixStatus as Parameters<typeof buildRoutingReportMarkdown>[3]['matrixStatus'],
+        lastTargetReport: dialogNode.props.lastTargetReport as Parameters<typeof buildRoutingReportMarkdown>[3]['lastTargetReport'],
+      },
+    )
+    assert.ok(md.includes('bsc-rpc.publicnode.com'))
+    assert.ok(
+      md.includes(
+        '**error** (3/4 blocked, 0 unsupported, 1 errors; fetch: error, XHR: partial, sendBeacon: partial, EventSource: partial)',
+      ),
+    )
+    assert.ok(!md.includes('8/8 blocked'))
+    assert.ok(!md.includes('Browser matrix check status: **verified**'))
+
+    // Step 5: Also assert Reset invalidates an in-flight full check's deferred SHA
+    digestCalledPromise = resetDeferredSha()
+    const fullCheckBtn2 = findVNode(
+      tree,
+      (n) => n.type === 'button' && extractText(n).includes('Run Browser Guard & SSOT Check'),
+    )
+    ;(fullCheckBtn2!.props.onClick as () => void)()
+    await digestCalledPromise
+    tree = renderApp()
+    const inspectorNode = findVNode(
+      tree,
+      (n) => typeof n.type === 'function' && typeof n.props.onResetCustom === 'function',
+    )
+    assert.ok(inspectorNode, 'PrivateInspector node must exist in App tree')
+    ;(inspectorNode.props.onResetCustom as () => void)()
+    deferredShaResolve!(realDigestBuf)
+    await new Promise((r) => setTimeout(r, 25))
+
+    tree = renderApp()
+    assert.equal(
+      findVNode(tree, (n) => n.type === 'p' && n.props.role === 'status'),
+      null,
+      'Stale full check must not repopulate body status after reset',
+    )
+  } finally {
+    for (const cleanup of effectCleanups.values()) cleanup()
+    globalThis.crypto.subtle.digest = originalDigest
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window
+    } else {
+      ;(globalThis as Record<string, unknown>).window = prevWindow
+    }
+    delete (globalThis as Record<string, unknown>).__VEILRPC_TEST_REACT__
+    await Promise.all([appServer.close(), realRenderServer.close()])
   }
 })

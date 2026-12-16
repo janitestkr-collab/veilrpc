@@ -97,6 +97,9 @@ export function App({
   const [simulating, setSimulating] = useState<boolean>(false)
 
   const guardRef = useRef<BrowserGuardHandle | null>(null)
+  const probeSeqRef = useRef<number>(0)
+  const fullCheckSeqRef = useRef<number>(0)
+  const simSeqRef = useRef<number>(0)
 
   const proofValidation = useMemo<SsotValidationResult>(() => {
     if (validation && !validation.ok) return validation
@@ -118,6 +121,7 @@ export function App({
       setTotalSessionBlocks(guard.totalSessionBlocks())
     })
     return () => {
+      probeSeqRef.current += 1
       unsub()
       guard.restore()
       guardRef.current = null
@@ -163,6 +167,8 @@ export function App({
   const handleSimulateLeak = useCallback(async () => {
     const guard = guardRef.current
     if (!guard || simulating) return
+    const seq = ++probeSeqRef.current
+    simSeqRef.current = seq
     setSimulating(true)
     try {
       const targetUrl =
@@ -170,6 +176,7 @@ export function App({
           ? 'https://opbnb-mainnet-rpc.bnbchain.org/'
           : 'https://bsc-rpc.publicnode.com/'
       const report = await guard.probeTarget(targetUrl)
+      if (probeSeqRef.current !== seq) return
       setLastTargetReport(report)
       setMatrixStatus((prev) => applySingleTargetProbeToMatrix(prev, report))
       setBrowserReceipts(guard.receipts())
@@ -181,6 +188,7 @@ export function App({
         setProbeResult(formatSingleTargetFailure(report))
       }
     } catch (err: unknown) {
+      if (probeSeqRef.current !== seq) return
       setMatrixStatus(createInitialMatrixStatus(DEFAULT_PROBE_TARGETS.length))
       setLastTargetReport(null)
       setProbeResult({
@@ -188,7 +196,9 @@ export function App({
         summary: `Browser leak simulation failed: ${err instanceof Error ? err.message : 'unknown error'}.`,
       })
     } finally {
-      setSimulating(false)
+      if (simSeqRef.current === seq) {
+        setSimulating(false)
+      }
     }
   }, [activeFlow, simulating])
 
@@ -197,8 +207,12 @@ export function App({
     if (!guard) {
       throw new Error('Browser leak guard not initialized')
     }
+    const seq = ++probeSeqRef.current
     guard.addBlockedHost(url)
     const report = await guard.probeTarget(url)
+    if (probeSeqRef.current !== seq) {
+      return report
+    }
     setLastTargetReport(report)
     setMatrixStatus((prev) => applySingleTargetProbeToMatrix(prev, report))
     setBrowserReceipts(guard.receipts())
@@ -215,6 +229,7 @@ export function App({
   const handleResetCustom = useCallback(() => {
     const guard = guardRef.current
     if (!guard) return
+    probeSeqRef.current += 1
     guard.resetCustomHosts()
     guard.clearReceipts()
     setBrowserReceipts([])
@@ -228,6 +243,8 @@ export function App({
   const handleRunBrowserGuardCheck = useCallback(async () => {
     const guard = guardRef.current
     if (!guard || probeBusy) return
+    const seq = ++probeSeqRef.current
+    fullCheckSeqRef.current = seq
     setProbeBusy(true)
     // Always clear any prior passing or single-target result before executing a fresh check
     setProbeResult(null)
@@ -236,6 +253,7 @@ export function App({
 
     try {
       const matrix = await guard.probeMatrix(DEFAULT_PROBE_TARGETS)
+      if (probeSeqRef.current !== seq) return
       setMatrixStatus(matrix)
       setBrowserReceipts(guard.receipts())
       setTotalSessionBlocks(guard.totalSessionBlocks())
@@ -246,6 +264,7 @@ export function App({
       let nextSha: ShaVerification
       try {
         const liveSha = await computeSha256Hex(rawProofJson)
+        if (probeSeqRef.current !== seq) return
         nextSha =
           liveSha === EXPECTED_SSOT_SHA256
             ? { status: 'verified', digest: liveSha, expected: EXPECTED_SSOT_SHA256, error: null }
@@ -256,6 +275,7 @@ export function App({
                 error: 'Computed SHA-256 differs from expected SSOT digest',
               }
       } catch (err: unknown) {
+        if (probeSeqRef.current !== seq) return
         nextSha = {
           status: 'error',
           digest: null,
@@ -263,6 +283,7 @@ export function App({
           error: err instanceof Error ? err.message : 'Unable to compute SHA-256 in browser',
         }
       }
+      if (probeSeqRef.current !== seq) return
       setShaVerification(nextSha)
 
       const wasmReady = typeof WebAssembly === 'object' && typeof WebSocket === 'function'
@@ -303,12 +324,15 @@ export function App({
         })
       }
     } catch (err: unknown) {
+      if (probeSeqRef.current !== seq) return
       setProbeResult({
         tone: 'warn',
         summary: `Browser guard & SSOT check failed: ${err instanceof Error ? err.message : 'unexpected error'}.`,
       })
     } finally {
-      setProbeBusy(false)
+      if (fullCheckSeqRef.current === seq) {
+        setProbeBusy(false)
+      }
     }
   }, [probeBusy, proofMetrics, proofValidation.ok, rawProofJson])
 

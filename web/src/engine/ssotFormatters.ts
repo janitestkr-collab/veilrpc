@@ -314,9 +314,13 @@ export function resolveBrowserGuardDisplay(
 }
 
 const HASH_64_RE = /^[0-9a-f]{64}$/
+const ISO_DATETIME_RE =
+  /^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$/
 const UINT_RE = /^\d+$/
 const ADDRESS_RE = /^0x[\da-f]{40}$/i
 const DIGEST_RE = /^0x[\da-f]{64}$/i
+const SOCKET_PHASES = ['setup', 'app', 'baseline'] as const
+const SOCKET_KINDS = ['directory', 'gateway', 'baseline', 'unexpected', 'bypass'] as const
 const FLOW_KEYS: readonly FlowKey[] = [
   'wallet_metadata_shield',
   'defi_quote_simulation',
@@ -416,6 +420,34 @@ function isHexAddress(value: unknown): value is string {
 
 function isHexDigest(value: unknown): value is string {
   return typeof value === 'string' && DIGEST_RE.test(value)
+}
+
+function isSocketPhase(value: unknown): value is 'setup' | 'app' | 'baseline' {
+  return typeof value === 'string' && (SOCKET_PHASES as readonly string[]).includes(value)
+}
+
+function isSocketKind(
+  value: unknown,
+): value is 'directory' | 'gateway' | 'baseline' | 'unexpected' | 'bypass' {
+  return typeof value === 'string' && (SOCKET_KINDS as readonly string[]).includes(value)
+}
+
+function matchesCoreLedger(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length !== CORE_LEDGER.length) return false
+  for (let i = 0; i < CORE_LEDGER.length; i += 1) {
+    const entry = value[i]
+    const expected = CORE_LEDGER[i]
+    if (
+      !isRecord(entry) ||
+      entry.route !== expected.route ||
+      entry.kind !== expected.kind ||
+      entry.destination !== expected.destination ||
+      entry.reason !== expected.reason
+    ) {
+      return false
+    }
+  }
+  return true
 }
 
 function normalizeSocketHost(host: string): string {
@@ -528,10 +560,10 @@ function isValidContractInspection(item: unknown): item is ContractInspectionRes
   if (
     !isRecord(item.counts) ||
     typeof item.counts.Transfer !== 'number' ||
-    !Number.isInteger(item.counts.Transfer) ||
+    !Number.isSafeInteger(item.counts.Transfer) ||
     item.counts.Transfer < 0 ||
     typeof item.counts.Approval !== 'number' ||
-    !Number.isInteger(item.counts.Approval) ||
+    !Number.isSafeInteger(item.counts.Approval) ||
     item.counts.Approval < 0
   ) {
     return false
@@ -620,15 +652,17 @@ function isCorePassSatisfied(proof: RoutingProof): boolean {
   if (!Array.isArray(proof.sockets)) return false
   if (
     !(['gateway', 'directory', 'baseline'] as const).every((k) =>
-      proof.sockets.some((s) => s.kind === k),
+      proof.sockets.some((s) => isRecord(s) && s.kind === k),
     )
   ) {
     return false
   }
-  if (proof.sockets.some((s) => s.kind === 'unexpected' || s.kind === 'bypass')) {
+  if (proof.sockets.some((s) => isRecord(s) && (s.kind === 'unexpected' || s.kind === 'bypass'))) {
     return false
   }
-  if (!proof.sockets.some((s) => s.kind === 'baseline' && s.host === proof.ip?.host)) {
+  if (
+    !proof.sockets.some((s) => isRecord(s) && s.kind === 'baseline' && s.host === proof.ip?.host)
+  ) {
     return false
   }
 
@@ -651,14 +685,18 @@ export function validateRoutingProof(input: unknown): SsotValidationResult {
 
   if (input.version !== 1) issues.push('Unsupported proof version')
   if (typeof input.node !== 'string' || !input.node.trim()) issues.push('Missing Node runtime version')
-  if (typeof input.timestamp !== 'string' || Number.isNaN(Date.parse(input.timestamp))) {
+  if (typeof input.timestamp !== 'string' || !ISO_DATETIME_RE.test(input.timestamp)) {
     issues.push('Invalid ISO timestamp')
   }
   if (!isNonNegativeNumber(input.setupMs)) issues.push('Invalid setupMs')
   if (input.setupError !== null && typeof input.setupError !== 'string') {
     issues.push('Invalid setupError')
   }
-  if (typeof input.targetRuns !== 'number' || !Number.isInteger(input.targetRuns) || input.targetRuns < 1) {
+  if (
+    typeof input.targetRuns !== 'number' ||
+    !Number.isSafeInteger(input.targetRuns) ||
+    input.targetRuns < 1
+  ) {
     issues.push('Invalid targetRuns')
   }
   if (input.verdict !== 'PASS' && input.verdict !== 'INCOMPLETE') {
@@ -669,7 +707,7 @@ export function validateRoutingProof(input: unknown): SsotValidationResult {
   }
   if (!Array.isArray(input.ledger)) {
     issues.push('Invalid ledger array')
-  } else if (JSON.stringify(input.ledger) !== JSON.stringify(CORE_LEDGER)) {
+  } else if (!matchesCoreLedger(input.ledger)) {
     issues.push('Declared route policy ledger does not match core audit policy')
   }
   if (!Array.isArray(input.receipts)) {
@@ -694,11 +732,11 @@ export function validateRoutingProof(input: unknown): SsotValidationResult {
     for (const s of input.sockets) {
       if (
         !isRecord(s) ||
-        !['setup', 'app', 'baseline'].includes(String(s.phase)) ||
+        !isSocketPhase(s.phase) ||
         typeof s.host !== 'string' ||
         typeof s.port !== 'number' ||
         !Number.isFinite(s.port) ||
-        !['directory', 'gateway', 'baseline', 'unexpected', 'bypass'].includes(String(s.kind))
+        !isSocketKind(s.kind)
       ) {
         issues.push('Malformed observed socket entry')
         socketsWellFormed = false
@@ -758,6 +796,12 @@ export function validateRoutingProof(input: unknown): SsotValidationResult {
   if (!isRecord(input.flows)) {
     issues.push('Missing flows map')
   } else {
+    const extraFlowKeys = Object.keys(input.flows).filter(
+      (k) => !(FLOW_KEYS as readonly string[]).includes(k),
+    )
+    if (extraFlowKeys.length > 0) {
+      issues.push(`Unexpected flow keys: ${extraFlowKeys.join(', ')}`)
+    }
     for (const key of FLOW_KEYS) {
       const flow = input.flows[key]
       if (!isRecord(flow)) {
@@ -863,7 +907,9 @@ export function deriveProofMetrics(proof: RoutingProof): DerivedProofMetrics {
   const allChains = new Set<'bsc' | 'opbnb'>()
   const flowsMap = isRecord(proof?.flows) ? proof.flows : ({} as RoutingProof['flows'])
   const targetRuns =
-    typeof proof?.targetRuns === 'number' && Number.isInteger(proof.targetRuns) && proof.targetRuns > 0
+    typeof proof?.targetRuns === 'number' &&
+    Number.isSafeInteger(proof.targetRuns) &&
+    proof.targetRuns > 0
       ? proof.targetRuns
       : 0
 
@@ -887,31 +933,34 @@ export function deriveProofMetrics(proof: RoutingProof): DerivedProofMetrics {
   const sockets = Array.isArray(proof?.sockets) ? proof.sockets : []
   const receipts = Array.isArray(proof?.receipts) ? proof.receipts : []
 
+  const hasValidSocketEndpoint = (s: unknown): s is { host: string; port: number } =>
+    isRecord(s) && typeof s.host === 'string' && typeof s.port === 'number' && Number.isFinite(s.port)
+
   const unexpectedSockets = sockets.filter(
-    (s) => s?.kind === 'unexpected' || s?.kind === 'bypass',
+    (s) => isRecord(s) && (s.kind === 'unexpected' || s.kind === 'bypass'),
   )
   const setupDirectorySockets = [
     ...new Set(
       sockets
-        .filter((s) => s?.phase === 'setup' && s?.kind === 'directory')
+        .filter((s) => hasValidSocketEndpoint(s) && s.phase === 'setup' && s.kind === 'directory')
         .map((s) => `${s.host}:${s.port}`),
     ),
   ]
   const setupGatewaySockets = [
     ...new Set(
       sockets
-        .filter((s) => s?.phase === 'setup' && s?.kind === 'gateway')
+        .filter((s) => hasValidSocketEndpoint(s) && s.phase === 'setup' && s.kind === 'gateway')
         .map((s) => `${s.host}:${s.port}`),
     ),
   ]
   const postRunBaselineSockets = [
     ...new Set(
       sockets
-        .filter((s) => s?.phase === 'baseline' && s?.kind === 'baseline')
+        .filter((s) => hasValidSocketEndpoint(s) && s.phase === 'baseline' && s.kind === 'baseline')
         .map((s) => `${s.host}:${s.port}`),
     ),
   ]
-  const appPhaseSocketCount = sockets.filter((s) => s?.phase === 'app').length
+  const appPhaseSocketCount = sockets.filter((s) => isRecord(s) && s.phase === 'app').length
 
   const observedChains: Array<'bsc' | 'opbnb'> = []
   if (allChains.has('bsc')) observedChains.push('bsc')
