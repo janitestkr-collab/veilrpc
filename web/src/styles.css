@@ -1577,6 +1577,12 @@
     padding: 4px 8px;
   }
 
+  .local-review-proof-note {
+    font-size: 0.75rem;
+    color: var(--ink-muted);
+    line-height: 1.4;
+  }
+
   .local-review-source-row {
     display: flex;
     flex-wrap: wrap;

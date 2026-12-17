@@ -12,8 +12,15 @@ import {
   computeSampleDistinguishability,
   parseAndEvaluateHardenedJson,
   type DistinguishabilityMode,
+  type HardenedParseEvaluation,
 } from '../engine/attempts'
-import { LOCAL_REVIEW_PROOF, RAW_HARDENED_PROOF_JSON } from '../engine/ssotLoader'
+import {
+  HARDENED_PROOF_EVAL,
+  LOCAL_REVIEW_PROOF,
+  LOCAL_REVIEW_VALIDATION,
+  PINNED_BUNDLE_DIGESTS,
+  RAW_HARDENED_PROOF_JSON,
+} from '../engine/ssotLoader'
 import {
   ALL_EGRESS_APIS,
   createInitialMatrixStatus,
@@ -24,7 +31,7 @@ import {
 } from '../engine/browserLeakGuard'
 import {
   buildRoutingReportMarkdown,
-  computeSha256Hex,
+  computeSha256HexFromBytes,
   deriveProofMetrics,
   EXPECTED_SSOT_SHA256,
   formatDecisionMs,
@@ -34,6 +41,7 @@ import {
   validateRoutingProof,
   type RoutingProof,
   type ShaStatus,
+  type ShaVerification,
 } from '../engine/ssotFormatters'
 
 interface RoutingReportDialogProps {
@@ -45,16 +53,25 @@ interface RoutingReportDialogProps {
   browserReceipts: readonly BrowserLeakReceipt[]
   sha256Hex: string | null
   shaStatus?: ShaStatus
+  hardenedShaVerification?: ShaVerification
+  localReviewShaVerification?: ShaVerification
   ssotValid?: boolean
   totalSessionBlocks?: number
   matrixStatus?: MatrixProbeStatus
   lastTargetReport?: TargetLeakProbeReport | null
 }
 
-const DISTINGUISHABILITY_OPTIONS: ReadonlyArray<{ mode: DistinguishabilityMode; label: string }> = [
-  { mode: 'body-size-only', label: 'Body Size Only (1/3)' },
-  { mode: 'with-request-count', label: 'Request Count Included (3/3)' },
-]
+type CustomHardenedState =
+  | { status: 'idle' }
+  | { status: 'pending'; filename: string }
+  | {
+      status: 'loaded'
+      filename: string
+      raw: string
+      sha256: string | null
+      evalResult: HardenedParseEvaluation
+    }
+  | { status: 'error'; filename: string; error: string }
 
 function triggerDownload(filename: string, content: string, mimeType: string): number {
   const blob = new Blob([content], { type: mimeType })
@@ -93,6 +110,8 @@ export function RoutingReportDialog({
   browserReceipts,
   sha256Hex,
   shaStatus,
+  hardenedShaVerification,
+  localReviewShaVerification,
   ssotValid = true,
   totalSessionBlocks,
   matrixStatus,
@@ -102,45 +121,75 @@ export function RoutingReportDialog({
   const fileSeqRef = useRef<number>(0)
   const [downloadNote, setDownloadNote] = useState<string | null>(null)
   const [distMode, setDistMode] = useState<DistinguishabilityMode>('body-size-only')
-  const [customHardened, setCustomHardened] = useState<{
-    filename: string
-    raw: string
-    sha256: string | null
-  } | null>(null)
+  const [customHardened, setCustomHardened] = useState<CustomHardenedState>({ status: 'idle' })
 
-  const activeHardenedRaw = customHardened ? customHardened.raw : rawHardenedJson
-  const hardenedEval = useMemo(
-    () => parseAndEvaluateHardenedJson(activeHardenedRaw),
-    [activeHardenedRaw],
+  // Single-parse reuse: when viewing the bundled hardened JSON, reuse HARDENED_PROOF_EVAL directly.
+  const bundledHardenedEval = useMemo<HardenedParseEvaluation>(
+    () =>
+      rawHardenedJson === RAW_HARDENED_PROOF_JSON
+        ? HARDENED_PROOF_EVAL
+        : parseAndEvaluateHardenedJson(rawHardenedJson),
+    [rawHardenedJson],
   )
-  const distinguishability = useMemo(
-    () => computeSampleDistinguishability(hardenedEval.flowDistinguishabilityInputs, distMode),
-    [hardenedEval.flowDistinguishabilityInputs, distMode],
+
+  const activeHardenedEval =
+    customHardened.status === 'loaded'
+      ? customHardened.evalResult
+      : customHardened.status === 'idle'
+        ? bundledHardenedEval
+        : null
+
+  const distInputs = activeHardenedEval?.flowDistinguishabilityInputs ?? []
+  const distBodyOnly = useMemo(
+    () => computeSampleDistinguishability(distInputs, 'body-size-only'),
+    [distInputs],
   )
+  const distWithCount = useMemo(
+    () => computeSampleDistinguishability(distInputs, 'with-request-count'),
+    [distInputs],
+  )
+  const distinguishability = distMode === 'body-size-only' ? distBodyOnly : distWithCount
+
+  const distinguishabilityOptions: ReadonlyArray<{ mode: DistinguishabilityMode; label: string }> =
+    [
+      { mode: 'body-size-only', label: `Body Size Only (${distBodyOnly.label})` },
+      { mode: 'with-request-count', label: `Request Count Included (${distWithCount.label})` },
+    ]
 
   const handleHardenedFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
     const seq = ++fileSeqRef.current
-    // Immediately clear previous custom state while reading new file
-    setCustomHardened(null)
+    // Switch immediately to pending state so default bundled PASS never flashes while reading.
+    setCustomHardened({ status: 'pending', filename: file.name })
     try {
-      const text = await file.text()
+      const rawBuffer = await file.arrayBuffer()
       if (fileSeqRef.current !== seq) return
-      setCustomHardened({ filename: file.name, raw: text, sha256: null })
-      const digest = await computeSha256Hex(text)
+      const digest = await computeSha256HexFromBytes(rawBuffer)
       if (fileSeqRef.current !== seq) return
-      setCustomHardened({ filename: file.name, raw: text, sha256: digest })
-    } catch {
+      const text = new TextDecoder('utf-8').decode(rawBuffer)
+      const evalResult = parseAndEvaluateHardenedJson(text)
+      setCustomHardened({
+        status: 'loaded',
+        filename: file.name,
+        raw: text,
+        sha256: digest,
+        evalResult,
+      })
+    } catch (err: unknown) {
       if (fileSeqRef.current !== seq) return
-      setCustomHardened({ filename: file.name, raw: '', sha256: null })
+      setCustomHardened({
+        status: 'error',
+        filename: file.name,
+        error: err instanceof Error ? err.message : 'Unable to read uploaded file',
+      })
     }
   }
 
   const handleResetHardenedFile = () => {
     fileSeqRef.current += 1
-    setCustomHardened(null)
+    setCustomHardened({ status: 'idle' })
   }
 
   const proofValidation = useMemo(
@@ -220,6 +269,15 @@ export function RoutingReportDialog({
       resolvedShaStatus === 'checking',
   )
   const canExportVerified = integrityVerified
+  const hardenedShaStatus: ShaStatus = hardenedShaVerification?.status ?? 'checking'
+  const localReviewShaStatus: ShaStatus = localReviewShaVerification?.status ?? 'checking'
+  const canExportHardenedVerified = Boolean(
+    customHardened.status === 'idle' &&
+      bundledHardenedEval.ok &&
+      bundledHardenedEval.consistentWithClaim &&
+      bundledHardenedEval.computedVerdict === 'PASS' &&
+      hardenedShaStatus === 'verified',
+  )
 
   const guardDisplay = resolveBrowserGuardDisplay(effectiveMatrix, lastTargetReport)
   const perApiDisplay = guardDisplay.apiStates
@@ -242,6 +300,12 @@ export function RoutingReportDialog({
     if (!canExportVerified || !isProofValid) return
     const size = triggerDownload('routing_proof.json', rawProofJson, 'application/json;charset=utf-8')
     setDownloadNote(`Prepared routing_proof.json (verbatim Node SSOT, ${size.toLocaleString('en-US')} B)`)
+  }
+
+  const handleExportHardenedJson = () => {
+    if (!canExportHardenedVerified) return
+    const size = triggerDownload('hardened.json', rawHardenedJson, 'application/json;charset=utf-8')
+    setDownloadNote(`Prepared hardened.json (verbatim offline hardened receipt, ${size.toLocaleString('en-US')} B)`)
   }
 
   if (!isProofValid || !metrics) {
@@ -581,7 +645,7 @@ export function RoutingReportDialog({
               Hardened Evidence &amp; Flow Distinguishability
             </h3>
             <div className="dist-toggle" role="group" aria-label="Flow distinguishability feature toggle">
-              {DISTINGUISHABILITY_OPTIONS.map((opt) => (
+              {distinguishabilityOptions.map((opt) => (
                 <button
                   key={opt.mode}
                   type="button"
@@ -602,23 +666,57 @@ export function RoutingReportDialog({
               <p className="evidence-lane-copy tabular">
                 {metrics.completedFlows}/{metrics.totalFlows} live Nym runs, 87 reads across 27 batches, 0 unexpected main-thread sockets. Predates body padding, jitter, and worker IPC instrumentation.
               </p>
+              {LOCAL_REVIEW_VALIDATION.ok && LOCAL_REVIEW_PROOF && (
+                <p className="evidence-lane-meta tabular">
+                  Bundled B1 Offline Review ({localReviewShaStatus}): {LOCAL_REVIEW_PROOF.combinationsEvaluated} asset × threshold combinations, {LOCAL_REVIEW_PROOF.postSelectionExtraRpcCalls} post-selection RPCs, positive control caught {LOCAL_REVIEW_PROOF.positiveControl.observedExtraReads}/{LOCAL_REVIEW_PROOF.combinationsEvaluated}.
+                </p>
+              )}
             </div>
             <div className="evidence-lane">
               <div className="evidence-lane-title">
-                {customHardened
-                  ? `Provided File: ${customHardened.filename}`
-                  : 'Offline Hardened Instrumentation (VeilRPC/Hardened/1)'}
+                {customHardened.status === 'idle'
+                  ? 'Offline Hardened Instrumentation (VeilRPC/Hardened/1)'
+                  : `Provided File: ${customHardened.filename}`}
               </div>
-              <p className="evidence-lane-copy tabular">
-                {hardenedEval.ok && hardenedEval.document
-                  ? `${hardenedEval.computedVerdict} (${hardenedEval.document.source}), ${hardenedEval.totalUniqueBatchReads} unique reads across ${hardenedEval.sentAttempts} sent POSTs, ${hardenedEval.allSent4096ZeroSpread ? '4,096 B with 0 B spread' : `spread ${hardenedEval.bodySizeSpreadBytes ?? 'unmeasured'} B`}, ${hardenedEval.forbiddenSocketCount} forbidden worker sockets, ${LOCAL_REVIEW_PROOF.combinationsEvaluated}/${LOCAL_REVIEW_PROOF.combinationsEvaluated} offline selections (${LOCAL_REVIEW_PROOF.postSelectionExtraRpcCalls} extra RPCs).`
-                  : `Rejected: ${hardenedEval.issues[0] ?? 'invalid VeilRPC/Hardened/1 file'}.`}
-              </p>
-              {customHardened && (
+              {customHardened.status === 'pending' ? (
+                <p className="evidence-lane-copy" role="status">
+                  Reading and hashing {customHardened.filename}…
+                </p>
+              ) : customHardened.status === 'error' ? (
+                <p className="evidence-lane-copy" role="alert">
+                  File read error: {customHardened.error}.
+                </p>
+              ) : activeHardenedEval?.ok && activeHardenedEval.document ? (
+                <p className="evidence-lane-copy tabular">
+                  {activeHardenedEval.computedVerdict} ({activeHardenedEval.document.source}),{' '}
+                  {activeHardenedEval.totalUniqueBatchReads} unique reads across{' '}
+                  {activeHardenedEval.sentAttempts} sent POSTs,{' '}
+                  {activeHardenedEval.allSent4096ZeroSpread
+                    ? '4,096 B with 0 B spread'
+                    : `spread ${activeHardenedEval.bodySizeSpreadBytes ?? 'unmeasured'} B`}
+                  , {activeHardenedEval.forbiddenSocketCount} forbidden worker sockets.
+                </p>
+              ) : (
+                <p className="evidence-lane-copy">
+                  Rejected: {activeHardenedEval?.issues[0] ?? 'invalid VeilRPC/Hardened/1 file'}.
+                </p>
+              )}
+              {customHardened.status === 'idle' && (
                 <p className="evidence-lane-meta tabular">
-                  {hardenedEval.ok && hardenedEval.consistentWithClaim && hardenedEval.computedVerdict === 'PASS'
+                  Bundled receipt SHA-256: {hardenedShaStatus}
+                  {hardenedShaVerification?.digest
+                    ? ` (${shortHex(hardenedShaVerification.digest, 8, 6)})`
+                    : ''}
+                  , parent proof pinned.
+                </p>
+              )}
+              {customHardened.status === 'loaded' && (
+                <p className="evidence-lane-meta tabular">
+                  {customHardened.evalResult.ok &&
+                  customHardened.evalResult.consistentWithClaim &&
+                  customHardened.evalResult.computedVerdict === 'PASS'
                     ? 'Provided file internally consistent (unpinned source)'
-                    : `Provided file check: ${hardenedEval.computedVerdict}${hardenedEval.issues[0] ? ` (${hardenedEval.issues[0]})` : ''}`}
+                    : `Provided file check: ${customHardened.evalResult.computedVerdict}${customHardened.evalResult.issues[0] ? ` (${customHardened.evalResult.issues[0]})` : ''}`}
                   {customHardened.sha256 ? `, SHA-256 ${shortHex(customHardened.sha256, 8, 6)}` : ''}
                 </p>
               )}
@@ -654,7 +752,7 @@ export function RoutingReportDialog({
               className="visually-hidden"
               onChange={(e) => void handleHardenedFileChange(e)}
             />
-            {customHardened && (
+            {customHardened.status !== 'idle' && (
               <button
                 type="button"
                 className="preset-link preset-reset dist-pill"
@@ -686,6 +784,15 @@ export function RoutingReportDialog({
             title="Verbatim saved Node routing_proof.json SSOT"
           >
             <span>Export Node SSOT JSON</span>
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={handleExportHardenedJson}
+            disabled={!canExportHardenedVerified}
+            title="Verbatim verified bundled offline hardened.json (VeilRPC/Hardened/1)"
+          >
+            <span>Export Hardened JSON</span>
           </button>
           {!canExportVerified && (
             <span
@@ -720,6 +827,20 @@ export function RoutingReportDialog({
                 <span className="hash-label">SSOT SHA-256 ({shaStatusLabel})</span>
                 <code className="hash-code">
                   {sha256Hex ?? `Not computed (expected: ${EXPECTED_SSOT_SHA256})`}
+                </code>
+              </div>
+              <div>
+                <span className="hash-label">Bundled Hardened SHA-256 ({hardenedShaStatus})</span>
+                <code className="hash-code">
+                  {hardenedShaVerification?.digest ??
+                    `Not computed (expected: ${PINNED_BUNDLE_DIGESTS.hardened})`}
+                </code>
+              </div>
+              <div>
+                <span className="hash-label">Bundled Local Review SHA-256 ({localReviewShaStatus})</span>
+                <code className="hash-code">
+                  {localReviewShaVerification?.digest ??
+                    `Not computed (expected: ${PINNED_BUNDLE_DIGESTS.localReview})`}
                 </code>
               </div>
               {resolvedShaStatus === 'mismatch' && (

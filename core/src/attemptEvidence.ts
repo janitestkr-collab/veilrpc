@@ -113,6 +113,7 @@ export type WorkerObservation = {
   sawStart: boolean
   sawFinal: boolean
   workerCleanExit: boolean
+  workerThreadId?: number | null
   guardBlocks: number
   socketCounts: SocketCounts
 }
@@ -124,6 +125,7 @@ export type WorkerIpcMessage =
       tsRelMs: number
       routeAlias: string
       network: Network
+      workerThreadId?: number
     }
   | {
       type: 'socketClass'
@@ -132,6 +134,17 @@ export type WorkerIpcMessage =
       phase: Phase
       port: number
       kind: SocketObservationKind
+    }
+  | {
+      type: 'send'
+      attemptId: string
+      tsRelMs: number
+      setupRelMs: number | null
+      sendRelMs: number
+      compactBytes: number
+      expectedBucket: number
+      bodyBytes: number
+      paddingValid: boolean
     }
   | {
       type: 'attempt'
@@ -155,7 +168,6 @@ export type WorkerIpcMessage =
       tsRelMs: number
       guardBlocks: number
       socketCounts: SocketCounts
-      workerCleanExit: boolean
     }
   | {
       type: 'reply'
@@ -182,6 +194,7 @@ export const workerObservationSchema = z.object({
   sawStart: z.boolean(),
   sawFinal: z.boolean(),
   workerCleanExit: z.boolean(),
+  workerThreadId: z.number().int().min(1).nullable().optional(),
   guardBlocks: nonNegInt,
   socketCounts: socketCountsSchema,
 })
@@ -245,6 +258,7 @@ export const hardenedEvidenceSchema = z.object({
   timestamp: z.iso.datetime(),
   node: z.string().min(1),
   sdkVersion: z.string().min(1),
+  parentBaseCommit: z.string().min(1).optional(),
   buildRevision: z.string().min(1),
   parentProof: z.object({
     file: z.literal('routing_proof.json'),
@@ -396,15 +410,26 @@ export type HardenedEvaluation = {
   priorFailureCount: number
 }
 
+export type EvaluateHardenedOptions = {
+  expectedParentSha256?: string
+  expectedCompanionSha256?: string
+}
+
 /**
  * Independent verifier for VeilRPC/Hardened/1 evidence.
  * - Missing body measurement, attempt sequence gaps, missing worker final (partial/unobserved),
  *   or zero sent samples produce UNKNOWN.
  * - Forbidden sockets (bypass/unknown), unexpected guard blocks, invalid padding, bucket mismatch,
- *   or malformed/failed claims produce FAIL.
+ *   standalone RPC/HTTP failures, failed prior attempts before a retry, incomplete complete-coverage claims,
+ *   parent/companion SHA mismatches, or run-count arithmetic mismatches produce FAIL.
  * - A stored PASS or a later retry success NEVER erases an earlier FAIL or UNKNOWN condition.
  */
-export function evaluateHardenedEvidence(raw: unknown): HardenedEvaluation {
+export function evaluateHardenedEvidence(
+  raw: unknown,
+  options: EvaluateHardenedOptions = {},
+): HardenedEvaluation {
+  const expectedParentSha = options.expectedParentSha256 ?? PRIOR_ROUTING_PROOF_SHA256
+  const expectedCompanionSha = options.expectedCompanionSha256 ?? PRIOR_HARDENING_PROOF_SHA256
   const parsed = hardenedEvidenceSchema.safeParse(raw)
   if (!parsed.success) {
     return {
@@ -434,6 +459,22 @@ export function evaluateHardenedEvidence(raw: unknown): HardenedEvaluation {
   const unknownReasons: string[] = []
   const issues: string[] = []
 
+  if (doc.parentProof.sha256 !== expectedParentSha) {
+    failReasons.push(
+      `parentProof.sha256 mismatch (${doc.parentProof.sha256} != expected ${expectedParentSha})`,
+    )
+  }
+  if (doc.hardeningCompanion.sha256 !== expectedCompanionSha) {
+    failReasons.push(
+      `hardeningCompanion.sha256 mismatch (${doc.hardeningCompanion.sha256} != expected ${expectedCompanionSha})`,
+    )
+  }
+  if (doc.jitterTargetMs.maxMs < doc.jitterTargetMs.minMs) {
+    failReasons.push(
+      `Invalid jitterTargetMs range (${doc.jitterTargetMs.minMs}..${doc.jitterTargetMs.maxMs})`,
+    )
+  }
+
   let sentAttempts = 0
   let unsentAttempts = 0
   let forbiddenSocketCount = 0
@@ -444,16 +485,24 @@ export function evaluateHardenedEvidence(raw: unknown): HardenedEvaluation {
   const sentBodySizes: number[] = []
   let allSentPaddingValid = true
 
-  // Track unique (flow, runIndex, batchIndex) -> reads and sequential attemptIndex per batch
-  const batchAttempts = new Map<string, number[]>()
+  // Track unique (flow, runIndex, batchIndex) -> reads, per-batch attempt records, and per-flow run indices
+  const batchAttempts = new Map<string, AttemptRecord[]>()
   const uniqueBatchReadsByFlow = new Map<string, Map<string, number>>()
   const attemptPostsByFlow = new Map<string, number>()
+  const observedRunIndicesByFlow = new Map<string, Set<number>>()
 
   for (const [idx, attempt] of doc.attempts.entries()) {
     const batchKey = `${attempt.flow}:${attempt.runIndex}:${attempt.batchIndex}`
     const list = batchAttempts.get(batchKey) ?? []
-    list.push(attempt.attemptIndex)
+    list.push(attempt)
     batchAttempts.set(batchKey, list)
+
+    let flowRunSet = observedRunIndicesByFlow.get(attempt.flow)
+    if (!flowRunSet) {
+      flowRunSet = new Set<number>()
+      observedRunIndicesByFlow.set(attempt.flow, flowRunSet)
+    }
+    flowRunSet.add(attempt.runIndex)
 
     let flowBatches = uniqueBatchReadsByFlow.get(attempt.flow)
     if (!flowBatches) {
@@ -468,6 +517,11 @@ export function evaluateHardenedEvidence(raw: unknown): HardenedEvaluation {
     } else {
       flowBatches.set(batchKey, attempt.reads)
     }
+
+    const hasNon2xxHttp =
+      attempt.httpStatus !== null && (attempt.httpStatus < 200 || attempt.httpStatus >= 300)
+    const isAttemptFailure =
+      attempt.failureStage !== null || attempt.rpcOk === false || hasNon2xxHttp
 
     if (attempt.sent) {
       sentAttempts++
@@ -496,6 +550,45 @@ export function evaluateHardenedEvidence(raw: unknown): HardenedEvaluation {
           allSentPaddingValid = false
         }
       }
+
+      if (attempt.httpStatus === null && attempt.failureStage === null) {
+        failReasons.push(
+          `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) marked sent=true without httpStatus or failureStage`,
+        )
+      }
+      if (hasNon2xxHttp) {
+        failReasons.push(
+          `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) recorded non-2xx HTTP status (${attempt.httpStatus})`,
+        )
+        if (attempt.rpcOk === true) {
+          failReasons.push(
+            `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) contradicts non-2xx HTTP ${attempt.httpStatus} with rpcOk=true`,
+          )
+        }
+      } else if (
+        attempt.httpStatus !== null &&
+        attempt.rpcOk === null &&
+        attempt.failureStage === null
+      ) {
+        failReasons.push(
+          `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) recorded HTTP ${attempt.httpStatus} without rpcOk or failureStage`,
+        )
+      }
+      if (attempt.rpcOk === false) {
+        failReasons.push(
+          `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) recorded rpcOk=false`,
+        )
+      }
+      if (attempt.failureStage !== null) {
+        failReasons.push(
+          `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) failed at stage "${attempt.failureStage}"`,
+        )
+        if (attempt.rpcOk === true) {
+          failReasons.push(
+            `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) contradicts failureStage="${attempt.failureStage}" with rpcOk=true`,
+          )
+        }
+      }
     } else {
       unsentAttempts++
       if (attempt.bodyBytes !== null) {
@@ -503,9 +596,28 @@ export function evaluateHardenedEvidence(raw: unknown): HardenedEvaluation {
           `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) marked sent=false but recorded bodyBytes=${attempt.bodyBytes}`,
         )
       }
+      if (attempt.httpStatus !== null) {
+        failReasons.push(
+          `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) marked sent=false but recorded httpStatus=${attempt.httpStatus}`,
+        )
+      }
+      if (attempt.rpcOk === true) {
+        failReasons.push(
+          `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) marked sent=false but recorded rpcOk=true`,
+        )
+      }
+      if (attempt.failureStage === null) {
+        failReasons.push(
+          `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) marked sent=false without failureStage`,
+        )
+      } else {
+        failReasons.push(
+          `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) unsent failure at stage "${attempt.failureStage}"`,
+        )
+      }
     }
 
-    if (attempt.failureStage !== null || attempt.rpcOk === false) {
+    if (isAttemptFailure) {
       priorFailureCount++
     }
 
@@ -533,21 +645,37 @@ export function evaluateHardenedEvidence(raw: unknown): HardenedEvaluation {
       unknownReasons.push(
         `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) is missing worker socket observation`,
       )
+    } else if (!obs.sawStart || !obs.workerCleanExit) {
+      failReasons.push(
+        `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) claims coverage="complete" with sawStart=${obs.sawStart}, workerCleanExit=${obs.workerCleanExit}`,
+      )
     }
   }
 
-  // Check attemptIndex sequence continuity (1..k with no gaps or duplicates)
-  for (const [batchKey, seq] of batchAttempts.entries()) {
-    const sorted = [...seq].sort((a, b) => a - b)
+  // Check attemptIndex sequence continuity (1..k with no gaps or duplicates) and retry consistency
+  for (const [batchKey, list] of batchAttempts.entries()) {
+    const sorted = [...list].sort((a, b) => a.attemptIndex - b.attemptIndex)
     for (let i = 0; i < sorted.length; i++) {
-      if (sorted[i] !== i + 1) {
-        unknownReasons.push(`Attempt sequence gap or duplicate in ${batchKey}: [${seq.join(',')}]`)
+      if (sorted[i].attemptIndex !== i + 1) {
+        unknownReasons.push(
+          `Attempt sequence gap or duplicate in ${batchKey}: [${list.map((a) => a.attemptIndex).join(',')}]`,
+        )
         break
+      }
+    }
+    if (sorted.length > 1) {
+      for (let i = 0; i < sorted.length - 1; i++) {
+        const earlier = sorted[i]
+        if (earlier.rpcOk === true && earlier.failureStage === null) {
+          failReasons.push(
+            `Batch ${batchKey} retried after passing attempt #${earlier.attemptIndex}`,
+          )
+        }
       }
     }
   }
 
-  // Reconcile flow summaries against attempts and percentiles
+  // Reconcile flow summaries against attempts, run counts, and percentiles
   let totalUniqueBatchReads = 0
   let totalAttemptPosts = 0
   const flowNames = [
@@ -558,6 +686,12 @@ export function evaluateHardenedEvidence(raw: unknown): HardenedEvaluation {
 
   for (const flowName of flowNames) {
     const summary = doc.flows[flowName]
+    const totalAccountedRuns = summary.runsSucceeded + summary.runsFailed + summary.runsAborted
+    if (totalAccountedRuns !== summary.runsRequested) {
+      failReasons.push(
+        `Flow ${flowName} run count mismatch: runsSucceeded(${summary.runsSucceeded}) + runsFailed(${summary.runsFailed}) + runsAborted(${summary.runsAborted}) = ${totalAccountedRuns} != runsRequested(${summary.runsRequested})`,
+      )
+    }
     const expectedPct = nearestRankPercentiles(summary.succeededDurationsMs)
     if (
       summary.p50Ms !== expectedPct.p50Ms ||
@@ -587,6 +721,24 @@ export function evaluateHardenedEvidence(raw: unknown): HardenedEvaluation {
     if (summary.attemptPostCount !== flowPosts) {
       failReasons.push(
         `Flow ${flowName} attemptPostCount (${summary.attemptPostCount}) != sent attempts (${flowPosts})`,
+      )
+    }
+    const runSet = observedRunIndicesByFlow.get(flowName) ?? new Set<number>()
+    for (const rIdx of runSet) {
+      if (rIdx > summary.runsRequested) {
+        failReasons.push(
+          `Flow ${flowName} observed runIndex ${rIdx} exceeds runsRequested (${summary.runsRequested})`,
+        )
+      }
+    }
+    if (summary.runsSucceeded > 0 && runSet.size < summary.runsSucceeded) {
+      failReasons.push(
+        `Flow ${flowName} claims runsSucceeded=${summary.runsSucceeded} but only ${runSet.size} run(s) have attempt records`,
+      )
+    }
+    if ((summary.runsFailed > 0 || summary.runsAborted > 0) && sentAttempts > 0) {
+      failReasons.push(
+        `Flow ${flowName} recorded non-zero failures/aborts (failed=${summary.runsFailed}, aborted=${summary.runsAborted})`,
       )
     }
   }

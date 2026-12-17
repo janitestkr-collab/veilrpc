@@ -393,7 +393,11 @@ export function PrivateInspector({
                 ))}
               </div>
             </dl>
-            <LocalReview wallet={walletSample.result} timestamp={proof.timestamp} />
+            <LocalReview
+              wallet={walletSample.result}
+              timestamp={proof.timestamp}
+              browserSessionGuardBlocks={sessionBlockCount}
+            />
           </>
         ) : (
           <p className="tester-feedback tester-feedback-error" role="status">

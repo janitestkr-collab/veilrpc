@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   buildSavedSnapshot,
   formatAllowanceDisplay,
@@ -10,19 +10,38 @@ import {
   type LocalReviewSymbol,
 } from '../engine/review'
 import { formatBlock, formatCompactToken, type WalletShieldResult } from '../engine/ssotFormatters'
+import { LOCAL_REVIEW_PROOF, LOCAL_REVIEW_VALIDATION } from '../engine/ssotLoader'
 
 interface LocalReviewProps {
   wallet: WalletShieldResult
   timestamp: string
+  browserSessionGuardBlocks?: number
 }
 
 type SnapshotSourceMode = 'saved' | 'synthetic'
 
-export function LocalReview({ wallet, timestamp }: LocalReviewProps) {
+export function LocalReview({
+  wallet,
+  timestamp,
+  browserSessionGuardBlocks = 0,
+}: LocalReviewProps) {
   const [sourceMode, setSourceMode] = useState<SnapshotSourceMode>('saved')
   const [selectedSymbol, setSelectedSymbol] = useState<LocalReviewSymbol>('WBNB')
   const [thresholdBps, setThresholdBps] = useState<number>(5000)
   const [localInteractions, setLocalInteractions] = useState<number>(0)
+  const [switchGuardBlocks, setSwitchGuardBlocks] = useState<number>(0)
+
+  const pendingSwitchBaselineRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (pendingSwitchBaselineRef.current !== null) {
+      const delta = Math.max(0, browserSessionGuardBlocks - pendingSwitchBaselineRef.current)
+      if (delta > 0) {
+        setSwitchGuardBlocks((prev) => prev + delta)
+      }
+      pendingSwitchBaselineRef.current = null
+    }
+  }, [localInteractions, browserSessionGuardBlocks])
 
   const snapshot = useMemo(
     () => (sourceMode === 'saved' ? buildSavedSnapshot(wallet, timestamp) : SYNTHETIC_UNLIMITED_EXAMPLE),
@@ -34,29 +53,40 @@ export function LocalReview({ wallet, timestamp }: LocalReviewProps) {
     [snapshot, selectedSymbol, thresholdBps],
   )
 
+  const recordLocalSwitch = () => {
+    pendingSwitchBaselineRef.current = browserSessionGuardBlocks
+    setLocalInteractions((c) => c + 1)
+  }
+
   const handleSelectSource = (next: SnapshotSourceMode) => {
     setSourceMode(next)
-    setLocalInteractions((c) => c + 1)
+    recordLocalSwitch()
   }
 
   const handleSelectSymbol = (symbol: LocalReviewSymbol) => {
     setSelectedSymbol(symbol)
-    setLocalInteractions((c) => c + 1)
+    recordLocalSwitch()
   }
 
   const handleSelectThreshold = (bps: number) => {
     setThresholdBps(bps)
-    setLocalInteractions((c) => c + 1)
+    recordLocalSwitch()
   }
+
+  const savedProofLabel =
+    LOCAL_REVIEW_VALIDATION.ok && LOCAL_REVIEW_PROOF
+      ? `Saved Node proof: ${LOCAL_REVIEW_PROOF.postSelectionExtraRpcCalls} post-fetch RPCs across ${LOCAL_REVIEW_PROOF.combinationsEvaluated} combinations`
+      : 'Saved Node proof: validation failed'
 
   return (
     <section className="local-review-panel" aria-label="Offline post-fetch asset review">
       <div className="local-review-head">
         <h3 className="local-review-title">Offline Asset Review</h3>
         <span className="local-zero-badge tabular" role="status">
-          0 post-fetch RPCs ({localInteractions} local switches)
+          Current browser session: {localInteractions} local switches, {switchGuardBlocks} browser-guard RPC blocks
         </span>
       </div>
+      <p className="local-review-proof-note tabular">{savedProofLabel}</p>
 
       <div className="local-review-source-row" role="group" aria-label="Snapshot source">
         <button

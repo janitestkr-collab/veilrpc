@@ -5,6 +5,7 @@ import test from 'node:test'
 import {
   computeSampleDistinguishability,
   parseAndEvaluateHardenedJson,
+  parseAndValidateLocalReviewJson,
   type HardenedEvidenceDoc,
 } from '../src/engine/attempts.ts'
 import {
@@ -15,7 +16,7 @@ import {
   reviewSnapshotAsset,
   SYNTHETIC_UNLIMITED_EXAMPLE,
 } from '../src/engine/review.ts'
-import type { RoutingProof } from '../src/engine/ssotFormatters.ts'
+import { computeSha256HexFromBytes, type RoutingProof } from '../src/engine/ssotFormatters.ts'
 
 test('Web B1 reviewSnapshotAsset verifies all 5 branches, equality boundaries, and synthetic vs saved snapshots', () => {
   const proofRaw = readFileSync(resolve(process.cwd(), 'src/data/routingProof.json'), 'utf8')
@@ -60,10 +61,26 @@ test('Web B1 reviewSnapshotAsset verifies all 5 branches, equality boundaries, a
   for (const bad of [-1, 10001, 2.5, Number.NaN]) {
     assert.throws(() => reviewSnapshotAsset(SYNTHETIC_UNLIMITED_EXAMPLE, 'WBNB', bad), RangeError)
   }
+
+  // Validate bundled localReview.json schema and parent SHA check
+  const localReviewRaw = readFileSync(resolve(process.cwd(), 'src/data/localReview.json'), 'utf8')
+  const lrValid = parseAndValidateLocalReviewJson(localReviewRaw)
+  assert.equal(lrValid.ok, true)
+  assert.equal(lrValid.document?.combinationsEvaluated, 12)
+  assert.equal(lrValid.document?.postSelectionExtraRpcCalls, 0)
+
+  const tamperedLr = JSON.parse(localReviewRaw) as { parentProof: { sha256: string } }
+  tamperedLr.parentProof.sha256 = '0'.repeat(64)
+  assert.equal(parseAndValidateLocalReviewJson(JSON.stringify(tamperedLr)).ok, false)
 })
 
-test('Web B3 parseAndEvaluateHardenedJson single-parses bundled offline receipt and detects UNKNOWN / FAIL anomalies', () => {
-  const raw = readFileSync(resolve(process.cwd(), 'src/data/hardenedProof.json'), 'utf8')
+test('Web B3 parseAndEvaluateHardenedJson enforces ALL 10 Audit Table rows (P0-1) and raw byte hashing (P1-2)', async () => {
+  const rawBytes = readFileSync(resolve(process.cwd(), 'src/data/hardenedProof.json'))
+  const raw = rawBytes.toString('utf8')
+  const rawDigest = await computeSha256HexFromBytes(rawBytes)
+  assert.equal(rawDigest.length, 64)
+
+  // Row 1: Original -> PASS
   const evalPass = parseAndEvaluateHardenedJson(raw)
   assert.equal(evalPass.ok, true)
   assert.equal(evalPass.computedVerdict, 'PASS')
@@ -73,7 +90,7 @@ test('Web B3 parseAndEvaluateHardenedJson single-parses bundled offline receipt 
   assert.equal(evalPass.allSent4096ZeroSpread, true)
   assert.equal(evalPass.forbiddenSocketCount, 0)
 
-  // Distinguishability toggle: 1/3 (body size only) vs 3/3 (request count included)
+  // Distinguishability toggle: 1/3 (body size only) vs 3/3 (request count included), and 0/0 on empty
   const sizeOnly = computeSampleDistinguishability(
     evalPass.flowDistinguishabilityInputs,
     'body-size-only',
@@ -84,37 +101,26 @@ test('Web B3 parseAndEvaluateHardenedJson single-parses bundled offline receipt 
   )
   assert.equal(sizeOnly.label, '1/3')
   assert.equal(withCount.label, '3/3')
+  assert.equal(computeSampleDistinguishability([], 'body-size-only').label, '0/0')
   assert.ok(sizeOnly.disclaimer.includes('not a real network classifier accuracy'))
 
-  // Missing worker final -> UNKNOWN (stored PASS cannot hide it)
+  // Row 2a & 2b: sawFinal=false or coverage='partial' -> UNKNOWN
   {
     const doc = JSON.parse(raw) as HardenedEvidenceDoc
     doc.attempts[0].workerObservation.sawFinal = false
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'UNKNOWN')
+    assert.equal(res.consistentWithClaim, false)
+  }
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
     doc.attempts[0].workerObservation.coverage = 'partial'
     const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
     assert.equal(res.computedVerdict, 'UNKNOWN')
     assert.equal(res.consistentWithClaim, false)
   }
 
-  // Forbidden socket -> FAIL even if a later retry succeeded
-  {
-    const doc = JSON.parse(raw) as HardenedEvidenceDoc
-    const failTry = structuredClone(doc.attempts[0])
-    failTry.attemptIndex = 1
-    failTry.rpcOk = false
-    failTry.failureStage = 'send'
-    failTry.workerObservation.socketCounts.bypass = 1
-    const okTry = structuredClone(doc.attempts[0])
-    okTry.attemptIndex = 2
-    doc.attempts.splice(0, 1, failTry, okTry)
-    doc.flows.wallet_metadata_shield.attemptPostCount += 1
-    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
-    assert.equal(res.computedVerdict, 'FAIL')
-    assert.equal(res.consistentWithClaim, false)
-    assert.equal(res.forbiddenSocketCount, 1)
-  }
-
-  // Missing bodyBytes -> UNKNOWN and allSent4096ZeroSpread=false
+  // Row 3a & 3b: bodyBytes=null or first attemptIndex=2 -> UNKNOWN
   {
     const doc = JSON.parse(raw) as HardenedEvidenceDoc
     doc.attempts[0].bodyBytes = null
@@ -122,6 +128,123 @@ test('Web B3 parseAndEvaluateHardenedJson single-parses bundled offline receipt 
     const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
     assert.equal(res.computedVerdict, 'UNKNOWN')
     assert.equal(res.allSent4096ZeroSpread, false)
+  }
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.attempts[0].attemptIndex = 2
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'UNKNOWN')
+  }
+
+  // Row 4: 3 requested, 3 failed each, empty attempts/durations, sums 0, percentiles null -> UNKNOWN
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.attempts = []
+    for (const k of ['wallet_metadata_shield', 'defi_quote_simulation', 'contract_safety_agent'] as const) {
+      doc.flows[k].runsRequested = 3
+      doc.flows[k].runsSucceeded = 0
+      doc.flows[k].runsFailed = 3
+      doc.flows[k].runsAborted = 0
+      doc.flows[k].succeededDurationsMs = []
+      doc.flows[k].uniqueBatchReads = 0
+      doc.flows[k].attemptPostCount = 0
+      doc.flows[k].p50Ms = null
+      doc.flows[k].p95Ms = null
+      doc.flows[k].deltaMs = null
+    }
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'UNKNOWN')
+    assert.equal(res.allSent4096ZeroSpread, false)
+  }
+
+  // Row 5: socketCounts.bypass=1 -> FAIL
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.attempts[0].workerObservation.socketCounts.bypass = 1
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.forbiddenSocketCount, 1)
+  }
+
+  // Row 6a: Standalone rpcOk=false (ZERO forbidden sockets) -> FAIL
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.attempts[0].rpcOk = false
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+    assert.equal(res.forbiddenSocketCount, 0)
+  }
+
+  // Row 6b: Standalone httpStatus=400 contradiction (ZERO forbidden sockets) -> FAIL
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.attempts[0].httpStatus = 400
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+    assert.equal(res.forbiddenSocketCount, 0)
+  }
+
+  // Row 6c: First attempt jsonrpc failure followed by passing retry (ZERO forbidden sockets) -> FAIL
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    const failTry = structuredClone(doc.attempts[0])
+    failTry.attemptIndex = 1
+    failTry.rpcOk = false
+    failTry.failureStage = 'jsonrpc'
+    const okTry = structuredClone(doc.attempts[0])
+    okTry.attemptIndex = 2
+    okTry.rpcOk = true
+    okTry.failureStage = null
+    doc.attempts.splice(0, 1, failTry, okTry)
+    doc.flows.wallet_metadata_shield.attemptPostCount += 1
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+    assert.equal(res.forbiddenSocketCount, 0)
+  }
+
+  // Row 7a & 7b: sawStart=false or workerCleanExit=false when coverage='complete' -> FAIL
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.attempts[0].workerObservation.sawStart = false
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL')
+  }
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.attempts[0].workerObservation.workerCleanExit = false
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL')
+  }
+
+  // Row 8: Missing socketCounts.bypass key MUST NOT default to 0 -> FAIL
+  {
+    const doc = JSON.parse(raw) as Record<string, unknown>
+    const attempts = doc.attempts as Array<{ workerObservation: { socketCounts: Record<string, unknown> } }>
+    delete attempts[0].workerObservation.socketCounts.bypass
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+  }
+
+  // Row 9: parentProof.sha256 replaced with 64 zeros -> FAIL
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.parentProof.sha256 = '0'.repeat(64)
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+  }
+
+  // Row 10: runsFailed incremented by 1 -> FAIL
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.flows.wallet_metadata_shield.runsFailed += 1
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
   }
 
   // Malformed JSON -> ok: false, computedVerdict: FAIL
@@ -156,7 +279,8 @@ test('Web B1 LocalReview and B3 RoutingReportDialog render cleanly via Vite SSR'
       }),
     )
     assert.ok(localHtml.includes('Offline Asset Review'))
-    assert.ok(localHtml.includes('0 post-fetch RPCs'))
+    assert.ok(localHtml.includes('Saved Node proof: 0 post-fetch RPCs across 12 combinations'))
+    assert.ok(localHtml.includes('Current browser session: 0 local switches, 0 browser-guard RPC blocks'))
     assert.ok(localHtml.includes('WBNB'))
     assert.ok(localHtml.includes('CAKE'))
     assert.ok(localHtml.includes('exposes the 4-token bundle up front'))
@@ -177,7 +301,9 @@ test('Web B1 LocalReview and B3 RoutingReportDialog render cleanly via Vite SSR'
     assert.ok(dialogHtml.includes('2026-12-16 Pre-Hardening Live Node Run'))
     assert.ok(dialogHtml.includes('Body Size Only (1/3)'))
     assert.ok(dialogHtml.includes('Request Count Included (3/3)'))
-    assert.ok(dialogHtml.includes('1/3'))
+    assert.ok(dialogHtml.includes('Export Hardened JSON'))
+    assert.ok(dialogHtml.includes('Bundled Hardened SHA-256'))
+    assert.ok(dialogHtml.includes('Bundled Local Review SHA-256'))
     assert.ok(dialogHtml.includes('4,096 B with 0 B spread'))
   } finally {
     await server.close()

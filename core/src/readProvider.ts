@@ -51,6 +51,12 @@ export type VeilReaderReceipt = {
   readonly routeMode: VeilRoute['mode']
   readonly initialChainCheckCalls: number
   readonly trace: readonly Trace[]
+  /**
+   * Process-shared globalThis.fetch LeakGuard scope:
+   * - While open, returns receipts observed since this session opened (shared across overlapping open sessions).
+   * - On close(), freezes an immutable per-session snapshot so later activity or closing other sessions never mutates or zeros this session's receipt history.
+   */
+  readonly guardScope: 'process-shared-global-fetch'
   readonly guardReceipts: () => readonly Receipt[]
   readonly isClosed: () => boolean
 }
@@ -62,8 +68,9 @@ export type VeilReader = {
   readonly close: () => Promise<void>
 }
 
-// Reference-counted session LeakGuard so concurrent VeilReader sessions never
+// Reference-counted process-shared session LeakGuard so concurrent VeilReader sessions never
 // prematurely restore globalThis.fetch while another session is still active.
+// Each session slices from its own startIndex and freezes an immutable receipt snapshot on release().
 let activeGuard: ReturnType<typeof installLeakGuard> | null = null
 let activeGuardRefs = 0
 
@@ -71,13 +78,19 @@ function acquireSessionGuard() {
   if (activeGuardRefs === 0) {
     activeGuard = installLeakGuard()
   }
+  const startIndex = activeGuard ? activeGuard.receipts.length : 0
   activeGuardRefs += 1
   let released = false
+  let frozenReceipts: readonly Receipt[] | null = null
   return {
-    receipts: () => (activeGuard ? [...activeGuard.receipts] : []),
+    receipts: () => {
+      if (frozenReceipts !== null) return [...frozenReceipts]
+      return activeGuard ? activeGuard.receipts.slice(startIndex) : []
+    },
     release() {
       if (released) return
       released = true
+      frozenReceipts = activeGuard ? activeGuard.receipts.slice(startIndex) : []
       activeGuardRefs = Math.max(0, activeGuardRefs - 1)
       if (activeGuardRefs === 0 && activeGuard) {
         const g = activeGuard
@@ -192,6 +205,7 @@ export async function createVeilReader(options: VeilReaderOptions): Promise<Veil
       routeMode: route.mode,
       initialChainCheckCalls,
       trace,
+      guardScope: 'process-shared-global-fetch',
       guardReceipts: () => guardHandle.receipts(),
       isClosed: () => engine!.isClosed(),
     }

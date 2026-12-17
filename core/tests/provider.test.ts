@@ -447,6 +447,45 @@ test('B2 concurrent sessions keep LeakGuard active until last session closes, an
   assert.equal(globalThis.fetch, native)
 })
 
+test('B2 P1-4 per-session guard receipt snapshots freeze on close() and are never mutated or zeroed by sibling sessions', async (t) => {
+  const native = t.mock.method(globalThis, 'fetch', async () => new Response('should not run'))
+
+  const sessionA = await createVeilReader({
+    network: 'bsc',
+    verifyChainId: false,
+    route: { mode: 'offline-auto', adapter: mockAdapterForChain(56) },
+    jitter: noWait,
+  })
+  const sessionB = await createVeilReader({
+    network: 'opbnb',
+    verifyChainId: false,
+    route: { mode: 'offline-auto', adapter: mockAdapterForChain(204) },
+    jitter: noWait,
+  })
+
+  assert.equal(sessionA.receipt.guardScope, 'process-shared-global-fetch')
+  assert.equal(sessionB.receipt.guardScope, 'process-shared-global-fetch')
+
+  // First blocked fetch while both sessions are open -> both see 1
+  await assert.rejects(fetch(endpoints.bsc), /bypass-blocked/)
+  assert.equal(sessionA.receipt.guardReceipts().length, 1)
+  assert.equal(sessionB.receipt.guardReceipts().length, 1)
+
+  // Close A -> A freezes at 1; second blocked fetch increments B to 2 without mutating closed A
+  await sessionA.close()
+  await assert.rejects(fetch(endpoints.opbnb), /bypass-blocked/)
+  assert.equal(sessionA.receipt.guardReceipts().length, 1, 'Closed session A must NOT be mutated by later session B blocks')
+  assert.equal(sessionB.receipt.guardReceipts().length, 2)
+
+  // Close B -> B freezes at 2, global fetch restored, NEITHER closed session resets to 0
+  await sessionB.close()
+  assert.equal(activeVeilReaderSessions(), 0)
+  assert.equal(sessionA.receipt.guardReceipts().length, 1, 'Closed session A must preserve accumulated count after B closes')
+  assert.equal(sessionB.receipt.guardReceipts().length, 2, 'Closed session B must preserve accumulated count after close')
+  assert.equal(native.mock.callCount(), 0)
+  assert.equal(globalThis.fetch, native)
+})
+
 test('B2 public consumer script runs strictly offline using only public veilrpc-core exports', async () => {
   const result = await runOfflineConsumerDemo()
   assert.equal(result.mode, 'offline-auto')

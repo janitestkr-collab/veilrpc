@@ -18,6 +18,8 @@ export type IprOptions = {
   health?: ReadonlyMap<string, Health>
   /** Optional pre-approved entry gateway host:port set for hardened socket classification. */
   allowedEntryGateways?: readonly string[]
+  /** Optional bounded wait (ms) for aborted/timed-out attempt cleanup & partial metrics before rotation. */
+  cleanupGraceMs?: number
 }
 export type Attempt = {
   gateway: string
@@ -55,11 +57,12 @@ export class IprFailoverRouter {
   private readonly timeoutMs: number
   private readonly health?: ReadonlyMap<string, Health>
   private readonly allowedEntryGateways?: string[]
+  private readonly cleanupGraceMs: number
 
   protected readonly send: IprAttempt = isolatedAttempt
 
   constructor(options: IprOptions) {
-    const { gateways, timeoutMs, health, allowedEntryGateways } = options
+    const { gateways, timeoutMs, health, allowedEntryGateways, cleanupGraceMs } = options
     if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647)
       throw new RangeError('Invalid IPR timeout')
     this.gateways = [...new Set(gateways)]
@@ -68,6 +71,10 @@ export class IprFailoverRouter {
     this.timeoutMs = timeoutMs
     this.health = health
     this.allowedEntryGateways = allowedEntryGateways ? [...allowedEntryGateways] : undefined
+    this.cleanupGraceMs =
+      cleanupGraceMs !== undefined && Number.isInteger(cleanupGraceMs) && cleanupGraceMs > 0
+        ? cleanupGraceMs
+        : Math.min(Math.max(timeoutMs * 10, 500), 5000)
   }
 
   async route(
@@ -131,28 +138,50 @@ export class IprFailoverRouter {
       })
       let reply: IprReply
       let capturedMetrics: IprAttemptMetrics | undefined
+      const sendPromise = this.send(
+        {
+          gateway,
+          network,
+          body,
+          timeoutMs: this.timeoutMs,
+          attemptId: `attempt-${telemetry.attempts.length}`,
+          routeAlias: `ipr-${String.fromCharCode(65 + index)}`,
+          allowedEntryGateways: this.allowedEntryGateways,
+        },
+        controller.signal,
+        {
+          onMetrics(metrics) {
+            capturedMetrics = metrics
+          },
+        },
+      )
+      // Prevent unhandled rejections if the deadline wins and sendPromise rejects during cleanup.
+      void sendPromise.catch(() => {})
+
+      const awaitSendCleanup = async () => {
+        let graceTimer: NodeJS.Timeout | undefined
+        try {
+          await Promise.race([
+            sendPromise.then(
+              () => undefined,
+              () => undefined,
+            ),
+            new Promise<void>((resolve) => {
+              graceTimer = setTimeout(resolve, this.cleanupGraceMs)
+            }),
+          ])
+        } finally {
+          if (graceTimer) clearTimeout(graceTimer)
+        }
+      }
+
       try {
-        reply = await Promise.race([
-          this.send(
-            {
-              gateway,
-              network,
-              body,
-              timeoutMs: this.timeoutMs,
-              attemptId: `attempt-${telemetry.attempts.length}`,
-              routeAlias: `ipr-${String.fromCharCode(65 + index)}`,
-              allowedEntryGateways: this.allowedEntryGateways,
-            },
-            controller.signal,
-            {
-              onMetrics(metrics) {
-                capturedMetrics = metrics
-              },
-            },
-          ),
-          deadline,
-        ])
+        reply = await Promise.race([sendPromise, deadline])
       } catch (err) {
+        if (timedOut || abortedByCaller) {
+          // Wait for aborted/timed-out worker cleanup and partial metrics BEFORE rotating or returning.
+          await awaitSendCleanup()
+        }
         if (capturedMetrics) attempt.metrics = capturedMetrics
         if (abortedByCaller) {
           attempt.outcome = 'transport'

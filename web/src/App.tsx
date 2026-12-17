@@ -25,7 +25,9 @@ import {
   type SsotValidationResult,
 } from './engine/ssotFormatters'
 import {
+  PINNED_BUNDLE_DIGESTS,
   RAW_HARDENED_PROOF_JSON,
+  RAW_LOCAL_REVIEW_JSON,
   RAW_ROUTING_PROOF_JSON,
   ROUTING_PROOF,
   ROUTING_PROOF_VALIDATION,
@@ -71,7 +73,7 @@ function formatSingleTargetFailure(report: TargetLeakProbeReport): ProbeResult {
 
 export function App({
   proofInput,
-  rawProofJson = RAW_ROUTING_PROOF_JSON,
+  rawProofJson,
   rawHardenedJson = RAW_HARDENED_PROOF_JSON,
   validation,
   initialShaVerification,
@@ -91,6 +93,20 @@ export function App({
         error: null,
       },
   )
+  const [hardenedShaVerification, setHardenedShaVerification] = useState<ShaVerification>(() => ({
+    status: 'checking',
+    digest: null,
+    expected: PINNED_BUNDLE_DIGESTS.hardened,
+    error: null,
+  }))
+  const [localReviewShaVerification, setLocalReviewShaVerification] = useState<ShaVerification>(
+    () => ({
+      status: 'checking',
+      digest: null,
+      expected: PINNED_BUNDLE_DIGESTS.localReview,
+      error: null,
+    }),
+  )
   const [probeBusy, setProbeBusy] = useState<boolean>(false)
   const [probeResult, setProbeResult] = useState<ProbeResult | null>(null)
   const [matrixStatus, setMatrixStatus] = useState<MatrixProbeStatus>(() =>
@@ -104,20 +120,31 @@ export function App({
   const fullCheckSeqRef = useRef<number>(0)
   const simSeqRef = useRef<number>(0)
 
-  // Single-parse from rawProofJson when proofInput is not explicitly injected by tests
+  // Keep raw bytes and parsed object bound to the exact same source so display,
+  // SHA-256 verification, and export can never diverge even when proofInput is injected.
+  const effectiveRawProofJson = useMemo<string>(() => {
+    if (rawProofJson !== undefined) return rawProofJson
+    if (proofInput === undefined) return RAW_ROUTING_PROOF_JSON
+    try {
+      return JSON.stringify(proofInput) ?? ''
+    } catch {
+      return ''
+    }
+  }, [proofInput, rawProofJson])
+
   const singleParsedProof = useMemo<{ value: unknown; parseError: string | null }>(() => {
     if (proofInput !== undefined) {
       return { value: proofInput, parseError: null }
     }
-    if (rawProofJson === RAW_ROUTING_PROOF_JSON) {
+    if (effectiveRawProofJson === RAW_ROUTING_PROOF_JSON) {
       return { value: ROUTING_PROOF, parseError: null }
     }
     try {
-      return { value: JSON.parse(rawProofJson), parseError: null }
+      return { value: JSON.parse(effectiveRawProofJson), parseError: null }
     } catch {
       return { value: null, parseError: 'Raw routing proof JSON could not be parsed' }
     }
-  }, [proofInput, rawProofJson])
+  }, [proofInput, effectiveRawProofJson])
 
   const resolvedProofInput = singleParsedProof.value
 
@@ -154,7 +181,7 @@ export function App({
   useEffect(() => {
     if (initialShaVerification) return
     let active = true
-    computeSha256Hex(rawProofJson)
+    computeSha256Hex(effectiveRawProofJson)
       .then((digest) => {
         if (!active) return
         if (digest === EXPECTED_SSOT_SHA256) {
@@ -185,7 +212,67 @@ export function App({
     return () => {
       active = false
     }
-  }, [initialShaVerification, rawProofJson])
+  }, [initialShaVerification, effectiveRawProofJson])
+
+  useEffect(() => {
+    let active = true
+    computeSha256Hex(rawHardenedJson)
+      .then((digest) => {
+        if (!active) return
+        setHardenedShaVerification(
+          digest === PINNED_BUNDLE_DIGESTS.hardened
+            ? { status: 'verified', digest, expected: PINNED_BUNDLE_DIGESTS.hardened, error: null }
+            : {
+                status: 'mismatch',
+                digest,
+                expected: PINNED_BUNDLE_DIGESTS.hardened,
+                error: 'Computed SHA-256 differs from pinned hardened receipt digest',
+              },
+        )
+      })
+      .catch((err: unknown) => {
+        if (!active) return
+        setHardenedShaVerification({
+          status: 'error',
+          digest: null,
+          expected: PINNED_BUNDLE_DIGESTS.hardened,
+          error: err instanceof Error ? err.message : 'Unable to compute SHA-256 in browser',
+        })
+      })
+
+    computeSha256Hex(RAW_LOCAL_REVIEW_JSON)
+      .then((digest) => {
+        if (!active) return
+        setLocalReviewShaVerification(
+          digest === PINNED_BUNDLE_DIGESTS.localReview
+            ? {
+                status: 'verified',
+                digest,
+                expected: PINNED_BUNDLE_DIGESTS.localReview,
+                error: null,
+              }
+            : {
+                status: 'mismatch',
+                digest,
+                expected: PINNED_BUNDLE_DIGESTS.localReview,
+                error: 'Computed SHA-256 differs from pinned local-review digest',
+              },
+        )
+      })
+      .catch((err: unknown) => {
+        if (!active) return
+        setLocalReviewShaVerification({
+          status: 'error',
+          digest: null,
+          expected: PINNED_BUNDLE_DIGESTS.localReview,
+          error: err instanceof Error ? err.message : 'Unable to compute SHA-256 in browser',
+        })
+      })
+
+    return () => {
+      active = false
+    }
+  }, [rawHardenedJson])
 
   const handleSimulateLeak = useCallback(async () => {
     const guard = guardRef.current
@@ -286,7 +373,7 @@ export function App({
 
       let nextSha: ShaVerification
       try {
-        const liveSha = await computeSha256Hex(rawProofJson)
+        const liveSha = await computeSha256Hex(effectiveRawProofJson)
         if (probeSeqRef.current !== seq) return
         nextSha =
           liveSha === EXPECTED_SSOT_SHA256
@@ -357,7 +444,7 @@ export function App({
         setProbeBusy(false)
       }
     }
-  }, [probeBusy, proofMetrics, proofValidation.ok, rawProofJson])
+  }, [probeBusy, proofMetrics, proofValidation.ok, effectiveRawProofJson])
 
   // Fail-closed fallback when SSOT fails core-parity structural validation
   if (!proofValidation.ok || !proofMetrics) {
@@ -516,11 +603,13 @@ export function App({
         open={reportOpen}
         onClose={() => setReportOpen(false)}
         proof={validProof}
-        rawProofJson={rawProofJson}
+        rawProofJson={effectiveRawProofJson}
         rawHardenedJson={rawHardenedJson}
         browserReceipts={browserReceipts}
         sha256Hex={shaVerification.digest}
         shaStatus={shaVerification.status}
+        hardenedShaVerification={hardenedShaVerification}
+        localReviewShaVerification={localReviewShaVerification}
         ssotValid={proofValidation.ok}
         totalSessionBlocks={totalSessionBlocks}
         matrixStatus={matrixStatus}

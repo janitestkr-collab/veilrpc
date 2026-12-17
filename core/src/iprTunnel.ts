@@ -22,7 +22,7 @@ export type IprJob = {
   routeAlias?: string
   allowedEntryGateways?: string[]
   /** Internal test/offline option only; never used for live SDK traffic. */
-  testBehavior?: 'missing-final' | 'forbidden-socket'
+  testBehavior?: 'missing-final' | 'forbidden-socket' | 'offline-scripted' | 'hang-after-send'
 }
 
 export type IprReply = { status: number; body: string } | null
@@ -57,6 +57,11 @@ export async function pinnedRequest(
   job: IprJob,
   sdk: Tunnel = nym,
   hooks?: {
+    onBeforeSend?: (info: {
+      setupRelMs: number | null
+      sendRelMs: number
+      bodyMeasurement: BodyMeasurement
+    }) => void
     onAttemptMeasured?: (info: {
       sent: boolean
       bodyMeasurement: BodyMeasurement | null
@@ -108,6 +113,11 @@ export async function pinnedRequest(
     bodyMeasurement = measureUtf8Body(String(init.body ?? ''))
     sendRelMs = performance.now() - start
     sent = true
+    hooks?.onBeforeSend?.({
+      setupRelMs,
+      sendRelMs,
+      bodyMeasurement,
+    })
     let response: Response
     try {
       response = await sdk.mixFetch(endpoints[job.network], init)
@@ -116,11 +126,21 @@ export async function pinnedRequest(
       throw err
     }
     httpStatus = response.status
-    const text = response.ok ? await response.text() : ''
-    responseBytes = Buffer.byteLength(text, 'utf8')
     if (!response.ok) {
+      // Unread/non-OK HTTP body size remains unmeasured (null), never reported as 0 B.
+      responseBytes = null
       failureStage = 'http'
+      return { status: response.status, body: '' }
     }
+    let text: string
+    try {
+      text = await response.text()
+    } catch (err) {
+      responseBytes = null
+      failureStage = 'http'
+      throw err
+    }
+    responseBytes = Buffer.byteLength(text, 'utf8')
     return { status: response.status, body: text }
   } finally {
     const completeRelMs = performance.now() - start
@@ -146,21 +166,24 @@ function isWorkerIpcMessage(value: unknown): value is WorkerIpcMessage {
     value !== null &&
     'type' in value &&
     typeof (value as { type: unknown }).type === 'string' &&
-    ['start', 'socketClass', 'attempt', 'final', 'reply'].includes(
+    ['start', 'socketClass', 'send', 'attempt', 'final', 'reply'].includes(
       (value as { type: string }).type,
     )
   )
 }
 
 // SDK abort alone does not stop an in-flight request. Dispose of the entire
-// isolated tunnel on timeout or completion, awaiting worker exit before rotation.
+// isolated tunnel on timeout or completion, awaiting actual worker exit before rotation.
 export const isolatedAttempt: IprAttempt = async (job, signal, hooks) => {
   signal.throwIfAborted()
   const worker = new Worker(new URL('./iprWorker.js', import.meta.url), { workerData: job })
+  const workerThreadId = worker.threadId
   const start = performance.now()
   let sawStart = false
   let sawFinal = false
-  let workerCleanExit = false
+  let actualExitCode: number | null = null
+  let workerErrored = false
+  let wasTerminatedByParent = false
   let guardBlocks = 0
   let socketCounts: SocketCounts = emptySocketCounts()
   let sent = false
@@ -171,6 +194,13 @@ export const isolatedAttempt: IprAttempt = async (job, signal, hooks) => {
   let sendRelMs: number | null = null
   let completeRelMs = 0
   let failureStage: FailureStage | null = null
+
+  const exitPromise = new Promise<number>((resolveExit) => {
+    worker.once('exit', (code) => {
+      actualExitCode = code
+      resolveExit(code)
+    })
+  })
 
   let abort: () => void
   try {
@@ -188,7 +218,10 @@ export const isolatedAttempt: IprAttempt = async (job, signal, hooks) => {
       }
 
       abort = () => {
-        failureStage = 'aborted'
+        const reasonMsg =
+          signal.reason instanceof Error ? signal.reason.message : String(signal.reason ?? '')
+        failureStage =
+          failureStage ?? (reasonMsg.toLowerCase().includes('timed out') ? 'timeout' : 'aborted')
         doneReject(signal.reason)
       }
       signal.addEventListener('abort', abort, { once: true })
@@ -202,6 +235,19 @@ export const isolatedAttempt: IprAttempt = async (job, signal, hooks) => {
             break
           case 'socketClass':
             socketCounts[msg.kind] = (socketCounts[msg.kind] ?? 0) + 1
+            break
+          case 'send':
+            sent = true
+            setupRelMs = msg.setupRelMs
+            sendRelMs = msg.sendRelMs
+            bodyMeasurement = {
+              compactBytes: msg.compactBytes,
+              expectedBucket: msg.expectedBucket,
+              actualBytes: msg.bodyBytes,
+              whitespaceOnly: msg.paddingValid,
+              jsonEquivalent: msg.paddingValid,
+              paddingValid: msg.paddingValid,
+            }
             break
           case 'attempt':
             sent = msg.sent
@@ -229,7 +275,6 @@ export const isolatedAttempt: IprAttempt = async (job, signal, hooks) => {
             break
           case 'final':
             sawFinal = true
-            workerCleanExit = msg.workerCleanExit
             guardBlocks = msg.guardBlocks
             socketCounts = { ...msg.socketCounts }
             break
@@ -245,10 +290,11 @@ export const isolatedAttempt: IprAttempt = async (job, signal, hooks) => {
       })
 
       worker.once('error', (err) => {
+        workerErrored = true
         failureStage = failureStage ?? 'worker-exit'
         doneReject(err)
       })
-      worker.once('exit', (code) => {
+      void exitPromise.then((code) => {
         if (!settled) {
           failureStage = failureStage ?? 'worker-exit'
           doneReject(Error(`IPR worker exited without a reply (code ${code})`))
@@ -257,7 +303,28 @@ export const isolatedAttempt: IprAttempt = async (job, signal, hooks) => {
     })
   } finally {
     signal.removeEventListener('abort', abort!)
-    await worker.terminate()
+    if (actualExitCode === null) {
+      if (!workerErrored && !signal.aborted && sawFinal) {
+        let graceTimer: NodeJS.Timeout | undefined
+        const exitedNormally = await Promise.race([
+          exitPromise.then(() => true),
+          new Promise<boolean>((r) => {
+            graceTimer = setTimeout(() => r(false), 500)
+          }),
+        ])
+        if (graceTimer) clearTimeout(graceTimer)
+        if (!exitedNormally && actualExitCode === null) {
+          wasTerminatedByParent = true
+          await worker.terminate()
+        }
+      } else {
+        wasTerminatedByParent = true
+        await worker.terminate()
+      }
+    }
+    // Parent determines clean exit and coverage strictly from observed exit code and IPC stream.
+    const workerCleanExit =
+      actualExitCode === 0 && !workerErrored && !wasTerminatedByParent
     const coverage = sawStart && sawFinal && workerCleanExit ? 'complete' : 'partial'
     hooks?.onMetrics?.({
       sent,
@@ -273,6 +340,7 @@ export const isolatedAttempt: IprAttempt = async (job, signal, hooks) => {
         sawStart,
         sawFinal,
         workerCleanExit,
+        workerThreadId,
         guardBlocks,
         socketCounts,
       },

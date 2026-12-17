@@ -12,6 +12,7 @@ const PREVIEW_PORT = 4174
 const CDP_PORT = 9226
 const BASE_URL = `http://127.0.0.1:${PREVIEW_PORT}/`
 const EXPECTED_SSOT_SHA256 = '0541805715a2e24e3ba931a9300a8fcaaa0994e2d83a414ef6f13fddac38f8f5'
+const EXPECTED_HARDENED_SHA256 = 'e928ff9ccac0bee567075133f6c1b32a5decf1f9e931cf125102bde7686d3a5a'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -404,6 +405,17 @@ async function main() {
     assert.equal(parsedExportedJson.receipts.length, 2)
     assert.equal(parsedExportedJson.sockets.length, 6)
 
+    // Export Hardened JSON verification (P1-2)
+    await cdp.eval(`(() => {
+      const hBtn = [...document.querySelectorAll('dialog button')].find(b => b.textContent.includes('Export Hardened JSON'));
+      hBtn.click();
+    })()`)
+    const hardenedFilePath = resolve(DOWNLOAD_DIR, 'hardened.json')
+    const hardenedBytes = await waitForFile(hardenedFilePath)
+    const hardenedSha256 = createHash('sha256').update(hardenedBytes).digest('hex')
+    assert.equal(hardenedBytes.length, 28876, `Exported hardened.json byte length mismatch: ${hardenedBytes.length}`)
+    assert.equal(hardenedSha256, EXPECTED_HARDENED_SHA256, `Exported hardened.json SHA-256 mismatch: ${hardenedSha256}`)
+
     // Close dialog via Close button
     await cdp.eval(`document.querySelector('.dialog-close-btn').click()`)
     await sleep(200)
@@ -468,13 +480,16 @@ async function main() {
       savedBtn.click();
       await new Promise(r => setTimeout(r, 60));
       return {
-        hasZeroPostFetch: cakeText.includes('0 post-fetch RPCs'),
+        hasSavedNodeProof: cakeText.includes('Saved Node proof: 0 post-fetch RPCs across 12 combinations'),
+        hasBrowserSessionCounter:
+          cakeText.includes('Current browser session:') && cakeText.includes('0 browser-guard RPC blocks'),
         hasUnlimitedCake: cakeText.includes('Unlimited approval') && cakeText.includes('uint256.max'),
         hasAboveAtZero: usdcZeroText.includes('Above threshold'),
         hasTradeoff: cakeText.includes('exposes the 4-token bundle up front'),
       };
     })()`)
-    assert.equal(b1Check.hasZeroPostFetch, true, `B1 zero post-fetch check failed: ${JSON.stringify(b1Check)}`)
+    assert.equal(b1Check.hasSavedNodeProof, true, `B1 saved Node proof copy failed: ${JSON.stringify(b1Check)}`)
+    assert.equal(b1Check.hasBrowserSessionCounter, true, `B1 browser session counter failed: ${JSON.stringify(b1Check)}`)
     assert.equal(b1Check.hasUnlimitedCake, true, `B1 synthetic unlimited CAKE failed: ${JSON.stringify(b1Check)}`)
     assert.equal(b1Check.hasAboveAtZero, true, `B1 USDC at 0% threshold failed: ${JSON.stringify(b1Check)}`)
     assert.equal(b1Check.hasTradeoff, true, `B1 tradeoff disclosure missing: ${JSON.stringify(b1Check)}`)

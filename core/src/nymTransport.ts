@@ -202,8 +202,11 @@ export function createNymRequestEngine(
             throw Error(network + ' tunnel not ready')
           }
           entry.status = reply.status
-          entry.responseBytes = Buffer.byteLength(reply.body, 'utf8')
           const lastAttempt = telemetry.attempts.at(-1)
+          entry.responseBytes =
+            reply.status >= 200 && reply.status < 300
+              ? Buffer.byteLength(reply.body, 'utf8')
+              : (lastAttempt?.metrics?.responseBytes ?? null)
           if (lastAttempt?.metrics?.bodyMeasurement) {
             entry.bodyMeasurement = lastAttempt.metrics.bodyMeasurement
           }
@@ -242,12 +245,20 @@ export function createNymRequestEngine(
             throw err
           }
           entry.status = response.status
-          const text = await response.text()
-          entry.responseBytes = Buffer.byteLength(text, 'utf8')
           if (!response.ok) {
+            entry.responseBytes = null
             entry.failureStage = 'http'
             throw Error(network + ' HTTP ' + response.status)
           }
+          let text: string
+          try {
+            text = await response.text()
+          } catch (err) {
+            entry.responseBytes = null
+            entry.failureStage = 'http'
+            throw err
+          }
+          entry.responseBytes = Buffer.byteLength(text, 'utf8')
           try {
             json = JSON.parse(text)
           } catch {

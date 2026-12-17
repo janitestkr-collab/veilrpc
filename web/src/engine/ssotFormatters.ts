@@ -994,12 +994,18 @@ export function deriveProofMetrics(proof: RoutingProof): DerivedProofMetrics {
   }
 }
 
-export async function computeSha256Hex(rawText: string): Promise<string> {
-  const bytes = new TextEncoder().encode(rawText)
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+export async function computeSha256HexFromBytes(bytes: ArrayBuffer | Uint8Array): Promise<string> {
+  const input: Uint8Array<ArrayBuffer> =
+    bytes instanceof Uint8Array ? new Uint8Array(bytes) : new Uint8Array(bytes)
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', input)
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('')
+}
+
+export async function computeSha256Hex(rawText: string): Promise<string> {
+  const bytes = new TextEncoder().encode(rawText)
+  return computeSha256HexFromBytes(bytes)
 }
 
 export function formatUnits(rawWei: string, decimals = 18, precision = 4): string {
