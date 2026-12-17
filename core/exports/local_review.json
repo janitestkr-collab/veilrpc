@@ -1,0 +1,31 @@
+{
+  "schema": "VeilRPC/LocalReview/1",
+  "source": "offline-scripted",
+  "parentProof": {
+    "file": "routing_proof.json",
+    "sha256": "0541805715a2e24e3ba931a9300a8fcaaa0994e2d83a414ef6f13fddac38f8f5"
+  },
+  "initialFetch": {
+    "reads": 11,
+    "batches": 2,
+    "identicalInitialBodiesAcrossRuns": true
+  },
+  "combinationsEvaluated": 12,
+  "assetsCount": 4,
+  "thresholdsBps": [
+    0,
+    5000,
+    10000
+  ],
+  "postSelectionExtraRpcCalls": 0,
+  "postSelectionExtraAdapterSends": 0,
+  "postSelectionExtraNativeFetches": 0,
+  "postSelectionExtraSocketEvents": 0,
+  "positiveControl": {
+    "injectedReadsPerSelection": 1,
+    "observedExtraReads": 12,
+    "zeroEmissionCheckFailedAsExpected": true
+  },
+  "tradeoffDisclosure": "Fetching all four assets (WBNB, USDT, USDC, CAKE) in one initial snapshot reveals the 4-token bundle to the RPC provider (more upfront scope than a single-token query) so that switching assets and thresholds afterward emits 0 additional network requests.",
+  "scopeNote": "Zero post-selection emissions is verified within the instrumented Node offline adapter, global fetch trap, and net.client.socket boundary."
+}

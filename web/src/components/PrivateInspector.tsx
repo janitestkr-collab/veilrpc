@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { ActivityIcon, BanIcon, CheckCircleIcon, CheckIcon, ChevronRightIcon, CopyIcon } from './Icons'
+import { LocalReview } from './LocalReview'
 import {
   isValidEvmAddress,
   normalizeUrlForProbe,
@@ -361,36 +362,39 @@ export function PrivateInspector({
       {/* Real Decoded BNB Chain Metrics from Saved Node Audit */}
       {activeFlow === 'wallet_metadata_shield' && (
         walletSample?.result ? (
-          <dl className="metric-list">
-            <div className="metric-row">
-              <dt>BNB Balance</dt>
-              <dd className="tabular">{formatUnits(walletSample.result.nativeWei, 18, 4)} BNB</dd>
-            </div>
-            <div className="metric-row">
-              <dt>BEP-20 Risk Allowances</dt>
-              <dd className="tabular">
-                {walletSample.result.assets.filter((a) => a.risk !== 'none').length} Risk ({walletSample.result.assets.length} checked)
-              </dd>
-            </div>
-            <div className="metric-row">
-              <dt>Block # (BSC 56)</dt>
-              <dd className="tabular">{formatBlock(walletSample.result.blockNumber)}</dd>
-            </div>
-            <div className="metric-row">
-              <dt>Nym Latency (p50 / p95)</dt>
-              <dd className="tabular">
-                {formatMs(proof.flows.wallet_metadata_shield.p50Ms)} / {formatMs(proof.flows.wallet_metadata_shield.p95Ms)}
-              </dd>
-            </div>
-            <div className="token-strip" aria-label="Checked BEP-20 tokens">
-              {walletSample.result.assets.map((asset) => (
-                <div key={asset.symbol} className="token-item">
-                  <span className="token-symbol">{asset.symbol}</span>
-                  <span className="token-val tabular">{formatCompactToken(asset.balance)}</span>
-                </div>
-              ))}
-            </div>
-          </dl>
+          <>
+            <dl className="metric-list">
+              <div className="metric-row">
+                <dt>BNB Balance</dt>
+                <dd className="tabular">{formatUnits(walletSample.result.nativeWei, 18, 4)} BNB</dd>
+              </div>
+              <div className="metric-row">
+                <dt>BEP-20 Risk Allowances</dt>
+                <dd className="tabular">
+                  {walletSample.result.assets.filter((a) => a.risk !== 'none').length} Risk ({walletSample.result.assets.length} checked)
+                </dd>
+              </div>
+              <div className="metric-row">
+                <dt>Block # (BSC 56)</dt>
+                <dd className="tabular">{formatBlock(walletSample.result.blockNumber)}</dd>
+              </div>
+              <div className="metric-row">
+                <dt>Nym Latency (p50 / p95)</dt>
+                <dd className="tabular">
+                  {formatMs(proof.flows.wallet_metadata_shield.p50Ms)} / {formatMs(proof.flows.wallet_metadata_shield.p95Ms)}
+                </dd>
+              </div>
+              <div className="token-strip" aria-label="Checked BEP-20 tokens">
+                {walletSample.result.assets.map((asset) => (
+                  <div key={asset.symbol} className="token-item">
+                    <span className="token-symbol">{asset.symbol}</span>
+                    <span className="token-val tabular">{formatCompactToken(asset.balance)}</span>
+                  </div>
+                ))}
+              </div>
+            </dl>
+            <LocalReview wallet={walletSample.result} timestamp={proof.timestamp} />
+          </>
         ) : (
           <p className="tester-feedback tester-feedback-error" role="status">
             Saved Wallet Shield sample unavailable{walletSample?.error ? `: ${walletSample.error}` : '.'}

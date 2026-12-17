@@ -38,7 +38,17 @@ export function sampleJitter({ minMs, maxMs, rng = randomInt }: Jitter = default
   return delay
 }
 
-export async function waitForJitter(options?: Jitter) {
+export async function waitForJitter(options?: Jitter, signal?: AbortSignal) {
   const delay = sampleJitter(options)
-  if (delay > 0) await sleep(delay)
+  if (delay > 0) await sleep(delay, undefined, signal ? { signal } : undefined)
+}
+
+export async function waitForJitterMeasured(
+  options?: Jitter,
+  signal?: AbortSignal,
+): Promise<{ requestedMs: number; actualMs: number }> {
+  const requestedMs = sampleJitter(options)
+  const start = performance.now()
+  if (requestedMs > 0) await sleep(requestedMs, undefined, signal ? { signal } : undefined)
+  return { requestedMs, actualMs: performance.now() - start }
 }

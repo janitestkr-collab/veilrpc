@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import {
   ActivityIcon,
   BanIcon,
@@ -9,6 +9,12 @@ import {
   ShieldCheckIcon,
 } from './Icons'
 import {
+  computeSampleDistinguishability,
+  parseAndEvaluateHardenedJson,
+  type DistinguishabilityMode,
+} from '../engine/attempts'
+import { LOCAL_REVIEW_PROOF, RAW_HARDENED_PROOF_JSON } from '../engine/ssotLoader'
+import {
   ALL_EGRESS_APIS,
   createInitialMatrixStatus,
   type AggregatedGuardStatus,
@@ -18,11 +24,13 @@ import {
 } from '../engine/browserLeakGuard'
 import {
   buildRoutingReportMarkdown,
+  computeSha256Hex,
   deriveProofMetrics,
   EXPECTED_SSOT_SHA256,
   formatDecisionMs,
   formatMs,
   resolveBrowserGuardDisplay,
+  shortHex,
   validateRoutingProof,
   type RoutingProof,
   type ShaStatus,
@@ -33,6 +41,7 @@ interface RoutingReportDialogProps {
   onClose: () => void
   proof: RoutingProof
   rawProofJson: string
+  rawHardenedJson?: string
   browserReceipts: readonly BrowserLeakReceipt[]
   sha256Hex: string | null
   shaStatus?: ShaStatus
@@ -41,6 +50,11 @@ interface RoutingReportDialogProps {
   matrixStatus?: MatrixProbeStatus
   lastTargetReport?: TargetLeakProbeReport | null
 }
+
+const DISTINGUISHABILITY_OPTIONS: ReadonlyArray<{ mode: DistinguishabilityMode; label: string }> = [
+  { mode: 'body-size-only', label: 'Body Size Only (1/3)' },
+  { mode: 'with-request-count', label: 'Request Count Included (3/3)' },
+]
 
 function triggerDownload(filename: string, content: string, mimeType: string): number {
   const blob = new Blob([content], { type: mimeType })
@@ -75,6 +89,7 @@ export function RoutingReportDialog({
   onClose,
   proof,
   rawProofJson,
+  rawHardenedJson = RAW_HARDENED_PROOF_JSON,
   browserReceipts,
   sha256Hex,
   shaStatus,
@@ -84,7 +99,49 @@ export function RoutingReportDialog({
   lastTargetReport = null,
 }: RoutingReportDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null)
+  const fileSeqRef = useRef<number>(0)
   const [downloadNote, setDownloadNote] = useState<string | null>(null)
+  const [distMode, setDistMode] = useState<DistinguishabilityMode>('body-size-only')
+  const [customHardened, setCustomHardened] = useState<{
+    filename: string
+    raw: string
+    sha256: string | null
+  } | null>(null)
+
+  const activeHardenedRaw = customHardened ? customHardened.raw : rawHardenedJson
+  const hardenedEval = useMemo(
+    () => parseAndEvaluateHardenedJson(activeHardenedRaw),
+    [activeHardenedRaw],
+  )
+  const distinguishability = useMemo(
+    () => computeSampleDistinguishability(hardenedEval.flowDistinguishabilityInputs, distMode),
+    [hardenedEval.flowDistinguishabilityInputs, distMode],
+  )
+
+  const handleHardenedFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    const seq = ++fileSeqRef.current
+    // Immediately clear previous custom state while reading new file
+    setCustomHardened(null)
+    try {
+      const text = await file.text()
+      if (fileSeqRef.current !== seq) return
+      setCustomHardened({ filename: file.name, raw: text, sha256: null })
+      const digest = await computeSha256Hex(text)
+      if (fileSeqRef.current !== seq) return
+      setCustomHardened({ filename: file.name, raw: text, sha256: digest })
+    } catch {
+      if (fileSeqRef.current !== seq) return
+      setCustomHardened({ filename: file.name, raw: '', sha256: null })
+    }
+  }
+
+  const handleResetHardenedFile = () => {
+    fileSeqRef.current += 1
+    setCustomHardened(null)
+  }
 
   const proofValidation = useMemo(
     () => (ssotValid ? validateRoutingProof(proof) : { ok: false, issues: ['SSOT validation failed'] }),
@@ -510,6 +567,101 @@ export function RoutingReportDialog({
                   )
                 </span>
               </div>
+            )}
+          </div>
+        </section>
+
+        {/* Evidence Boundary: 2026-12-16 Pre-Hardening Live Run vs Offline Hardened Instrumentation (B3) */}
+        <section
+          className="report-section"
+          aria-label="Hardened instrumentation and finite-sample flow distinguishability"
+        >
+          <div className="section-head-row">
+            <h3 className="section-title">
+              Hardened Evidence &amp; Flow Distinguishability
+            </h3>
+            <div className="dist-toggle" role="group" aria-label="Flow distinguishability feature toggle">
+              {DISTINGUISHABILITY_OPTIONS.map((opt) => (
+                <button
+                  key={opt.mode}
+                  type="button"
+                  className="run-pill dist-pill"
+                  data-active={distMode === opt.mode}
+                  aria-pressed={distMode === opt.mode}
+                  onClick={() => setDistMode(opt.mode)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="evidence-split-grid">
+            <div className="evidence-lane">
+              <div className="evidence-lane-title">2026-12-16 Pre-Hardening Live Node Run</div>
+              <p className="evidence-lane-copy tabular">
+                {metrics.completedFlows}/{metrics.totalFlows} live Nym runs, 87 reads across 27 batches, 0 unexpected main-thread sockets. Predates body padding, jitter, and worker IPC instrumentation.
+              </p>
+            </div>
+            <div className="evidence-lane">
+              <div className="evidence-lane-title">
+                {customHardened
+                  ? `Provided File: ${customHardened.filename}`
+                  : 'Offline Hardened Instrumentation (VeilRPC/Hardened/1)'}
+              </div>
+              <p className="evidence-lane-copy tabular">
+                {hardenedEval.ok && hardenedEval.document
+                  ? `${hardenedEval.computedVerdict} (${hardenedEval.document.source}), ${hardenedEval.totalUniqueBatchReads} unique reads across ${hardenedEval.sentAttempts} sent POSTs, ${hardenedEval.allSent4096ZeroSpread ? '4,096 B with 0 B spread' : `spread ${hardenedEval.bodySizeSpreadBytes ?? 'unmeasured'} B`}, ${hardenedEval.forbiddenSocketCount} forbidden worker sockets, ${LOCAL_REVIEW_PROOF.combinationsEvaluated}/${LOCAL_REVIEW_PROOF.combinationsEvaluated} offline selections (${LOCAL_REVIEW_PROOF.postSelectionExtraRpcCalls} extra RPCs).`
+                  : `Rejected: ${hardenedEval.issues[0] ?? 'invalid VeilRPC/Hardened/1 file'}.`}
+              </p>
+              {customHardened && (
+                <p className="evidence-lane-meta tabular">
+                  {hardenedEval.ok && hardenedEval.consistentWithClaim && hardenedEval.computedVerdict === 'PASS'
+                    ? 'Provided file internally consistent (unpinned source)'
+                    : `Provided file check: ${hardenedEval.computedVerdict}${hardenedEval.issues[0] ? ` (${hardenedEval.issues[0]})` : ''}`}
+                  {customHardened.sha256 ? `, SHA-256 ${shortHex(customHardened.sha256, 8, 6)}` : ''}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="dist-summary-row">
+            <div className="dist-metric tabular">
+              <span>Separable fraction</span>
+              <strong>{distinguishability.label}</strong>
+            </div>
+            <div className="dist-groups">
+              {distinguishability.groups.map((g) => (
+                <span key={g.key} className="dist-group-pill tabular">
+                  {g.key} ({g.flows.length})
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <p className="chart-footnote">
+            {distinguishability.disclaimer} Live hardened execution and live IPR failover remain unmeasured until explicitly approved live runs.
+          </p>
+
+          <div className="hardened-file-row">
+            <label htmlFor="hardened-json-upload" className="preset-link hardened-upload-label">
+              Verify Hardened JSON File
+            </label>
+            <input
+              id="hardened-json-upload"
+              type="file"
+              accept="application/json,.json"
+              className="visually-hidden"
+              onChange={(e) => void handleHardenedFileChange(e)}
+            />
+            {customHardened && (
+              <button
+                type="button"
+                className="preset-link preset-reset dist-pill"
+                onClick={handleResetHardenedFile}
+              >
+                Reset Receipt
+              </button>
             )}
           </div>
         </section>

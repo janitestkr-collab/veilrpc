@@ -57,3 +57,10 @@ The fixture deadline is 10 ms. A non-settling adapter exercises the deadline eve
 ## Reproduce offline
 
 From `core` with the locked dependencies installed, run `npx tsc --noEmit`, `npm run build` and `npm test`. The tests reconstruct the companion proof in memory and compare it with the saved JSON. To regenerate only the companion JSON, run `npm run proof:privacy`. These commands leave both original audit artifacts intact.
+
+## Version bridge (2026-12-17 offline instrumentation update)
+
+This report documents the `privacy_hardening_proof.json` companion (`SHA-256: c2c122c14a0b40a6d910cc127f5f001bdb7a49213836ff6f9e9107cc562beb58`). Subsequent offline verification artifacts extend this baseline without altering either locked file:
+- **B1 offline post-fetch asset review:** [`local_review.json`](local_review.json) (`VeilRPC/LocalReview/1`, 12 asset × threshold combinations, 0 post-selection RPC calls, positive control caught).
+- **B3 per-attempt body-byte & worker socket instrumentation:** [`runs/offline-scripted/hardened.json`](runs/offline-scripted/hardened.json) (`VeilRPC/Hardened/1`, offline-scripted, 87 unique reads across 27 padded POST attempts, 0 forbidden worker sockets). Live hardened execution remains unmeasured until explicitly approved.
+- **Integrity ledger:** verified via `node core/scripts/check-release.mjs` against `web/src/data/evidence.json`.

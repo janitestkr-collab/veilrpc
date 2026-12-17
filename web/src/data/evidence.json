@@ -1,0 +1,88 @@
+{
+  "schema": "VeilRPC/EvidenceLedger/1",
+  "repository": "veilrpc",
+  "verifiedRevision": "9c88c10",
+  "updatedAt": "2026-12-17",
+  "integrityNote": "SHA-256 digests check local file integrity and parity between core/exports and web/src/data. They are not cryptographic signatures and do not independently prove live network execution.",
+  "testSuites": {
+    "core": {
+      "passed": 55,
+      "total": 55,
+      "skipped": 0,
+      "command": "cd core && npm test"
+    },
+    "web": {
+      "passed": 14,
+      "total": 14,
+      "skipped": 0,
+      "command": "cd web && npm test"
+    }
+  },
+  "artifacts": [
+    {
+      "id": "routing-proof-live-2026-12-16",
+      "path": "core/exports/routing_proof.json",
+      "webMirror": "web/src/data/routingProof.json",
+      "version": "1",
+      "source": "live-node-pre-hardening",
+      "parentSha256": null,
+      "bytes": 25411,
+      "sha256": "0541805715a2e24e3ba931a9300a8fcaaa0994e2d83a414ef6f13fddac38f8f5",
+      "command": "cd core && npm run audit:live",
+      "runDate": "2026-12-16",
+      "allowedClaim": "Pre-hardening live Node audit (9/9 runs, 87 reads across 27 batches, 0 unexpected main-thread sockets, single-run IP echo comparison)."
+    },
+    {
+      "id": "routing-report-live-2026-12-16",
+      "path": "core/exports/ROUTING_REPORT.md",
+      "webMirror": null,
+      "version": "1",
+      "source": "live-node-pre-hardening",
+      "parentSha256": "0541805715a2e24e3ba931a9300a8fcaaa0994e2d83a414ef6f13fddac38f8f5",
+      "bytes": 2474,
+      "sha256": "4e92c2670c8d95e320a9df569da69d795b93a429dfc1248dd2b1d20c281b5a7a",
+      "command": "cd core && npm run audit:live",
+      "runDate": "2026-12-16",
+      "allowedClaim": "Human-readable routing report rendered from the 2026-12-16 pre-hardening live Node proof."
+    },
+    {
+      "id": "privacy-hardening-offline",
+      "path": "core/exports/privacy_hardening_proof.json",
+      "webMirror": null,
+      "version": "1",
+      "source": "offline-fixtures",
+      "parentSha256": "0541805715a2e24e3ba931a9300a8fcaaa0994e2d83a414ef6f13fddac38f8f5",
+      "bytes": 6802,
+      "sha256": "c2c122c14a0b40a6d910cc127f5f001bdb7a49213836ff6f9e9107cc562beb58",
+      "command": "cd core && npm run proof:privacy",
+      "runDate": "2026-12-17",
+      "allowedClaim": "Offline padding (4,096 B floor), deterministic jitter sweep (20-120 ms), and 10-case IPR failover matrix."
+    },
+    {
+      "id": "local-review-offline",
+      "path": "core/exports/local_review.json",
+      "webMirror": "web/src/data/localReview.json",
+      "version": "VeilRPC/LocalReview/1",
+      "source": "offline-scripted",
+      "parentSha256": "0541805715a2e24e3ba931a9300a8fcaaa0994e2d83a414ef6f13fddac38f8f5",
+      "bytes": 1152,
+      "sha256": "c7c7925a2c1fed317877ec190443e5ea9d39e30c46499045cdbc9251aff33f18",
+      "command": "cd core && npm run proof:review",
+      "runDate": "2026-12-17",
+      "allowedClaim": "Offline falsification across 12 asset x threshold combinations verifying 0 post-selection RPC emissions and catching 12/12 injected positive-control reads."
+    },
+    {
+      "id": "hardened-evidence-offline",
+      "path": "core/exports/runs/offline-scripted/hardened.json",
+      "webMirror": "web/src/data/hardenedProof.json",
+      "version": "VeilRPC/Hardened/1",
+      "source": "offline-scripted",
+      "parentSha256": "0541805715a2e24e3ba931a9300a8fcaaa0994e2d83a414ef6f13fddac38f8f5",
+      "bytes": 27325,
+      "sha256": "e792d5e018347567ea2d3b4c04ad0303415edaac287ff28e867bd1fb9238f7cf",
+      "command": "cd core && npm run audit:hardened",
+      "runDate": "2026-12-17",
+      "allowedClaim": "Offline-scripted per-attempt UTF-8 body-byte and worker socket instrumentation across 3 flows x 3 runs (87 unique reads, 27 padded POSTs, 0 forbidden sockets). Live hardened execution remains unmeasured."
+    }
+  ]
+}

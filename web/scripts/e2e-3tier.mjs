@@ -94,8 +94,8 @@ class CdpClient {
 }
 
 async function main() {
-  rmSync(PROFILE_DIR, { recursive: true, force: true })
-  rmSync(DOWNLOAD_DIR, { recursive: true, force: true })
+  rmSync(PROFILE_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 })
+  rmSync(DOWNLOAD_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 })
   mkdirSync(PROFILE_DIR, { recursive: true })
   mkdirSync(DOWNLOAD_DIR, { recursive: true })
 
@@ -205,7 +205,13 @@ async function main() {
     // ==================== PASS 1: MACRO (1440x900) ====================
     await setViewport(1440, 900, false)
     await cdp.send('Page.navigate', { url: BASE_URL })
-    await sleep(900)
+    const waitStart = Date.now()
+    while (Date.now() - waitStart < 6000) {
+      const ready = await cdp.eval(`Boolean(document.body?.innerText?.includes('3.0992 BNB'))`)
+      if (ready) break
+      await sleep(150)
+    }
+    await sleep(300)
 
     const initialCheck = await cdp.eval(`(() => {
       const h1 = document.querySelector('h1')?.textContent?.trim();
@@ -326,6 +332,23 @@ async function main() {
       `All 4 API chips should be Verified after 8/8 matrix: ${JSON.stringify(dialogCheck.chips)}`,
     )
 
+    // B3 distinguishability toggle check inside live Chrome Routing Report Dialog
+    const distCheck = await cdp.eval(`(async () => {
+      const d = document.querySelector('dialog');
+      const before = d.querySelector('.dist-metric strong')?.textContent?.trim();
+      const btn = [...d.querySelectorAll('.dist-toggle button')].find(b => b.textContent.includes('Request Count Included'));
+      btn.click();
+      await new Promise(r => setTimeout(r, 80));
+      const after = d.querySelector('.dist-metric strong')?.textContent?.trim();
+      const backBtn = [...d.querySelectorAll('.dist-toggle button')].find(b => b.textContent.includes('Body Size Only'));
+      backBtn.click();
+      await new Promise(r => setTimeout(r, 60));
+      return { before, after, hasOfflineReceipt: d.innerText.includes('4,096 B with 0 B spread') };
+    })()`)
+    assert.equal(distCheck.before, '1/3', `Expected initial 1/3 distinguishability: ${JSON.stringify(distCheck)}`)
+    assert.equal(distCheck.after, '3/3', `Expected 3/3 with request count: ${JSON.stringify(distCheck)}`)
+    assert.equal(distCheck.hasOfflineReceipt, true, 'Missing offline hardened 4,096 B summary in dialog')
+
     // Capture crisp report screenshot before expanding details
     const shotReport = resolve(WEB_DIR, 'preview-veilrpc-report.png')
     await cdp.screenshot(shotReport)
@@ -423,6 +446,38 @@ async function main() {
     assert.equal((topologyByFlow['Contract Agent'].match(/opBNB/g) || []).length, 1, 'Contract Agent topology must show opBNB once (P1-2)')
 
     assert.ok(flowResults['Wallet Shield'].includes('3.0992 BNB'), 'Wallet Shield restoration failed')
+
+    // B1 Offline Asset Review interactive check (Saved vs Synthetic, 4 assets x thresholds, 0 extra requests)
+    const b1Check = await cdp.eval(`(async () => {
+      const panel = document.querySelector('.local-review-panel');
+      const synthBtn = [...panel.querySelectorAll('button')].find(b => b.textContent.includes('Synthetic Approval Case'));
+      synthBtn.click();
+      await new Promise(r => setTimeout(r, 60));
+      const cakeBtn = [...panel.querySelectorAll('.local-chip')].find(b => b.textContent.trim() === 'CAKE');
+      cakeBtn.click();
+      await new Promise(r => setTimeout(r, 60));
+      const cakeText = panel.innerText;
+      const usdcBtn = [...panel.querySelectorAll('.local-chip')].find(b => b.textContent.trim() === 'USDC');
+      usdcBtn.click();
+      await new Promise(r => setTimeout(r, 60));
+      const zeroBtn = [...panel.querySelectorAll('.local-threshold-row button')].find(b => b.textContent.trim() === '0%');
+      zeroBtn.click();
+      await new Promise(r => setTimeout(r, 60));
+      const usdcZeroText = panel.innerText;
+      const savedBtn = [...panel.querySelectorAll('button')].find(b => b.textContent.includes('Saved Snapshot'));
+      savedBtn.click();
+      await new Promise(r => setTimeout(r, 60));
+      return {
+        hasZeroPostFetch: cakeText.includes('0 post-fetch RPCs'),
+        hasUnlimitedCake: cakeText.includes('Unlimited approval') && cakeText.includes('uint256.max'),
+        hasAboveAtZero: usdcZeroText.includes('Above threshold'),
+        hasTradeoff: cakeText.includes('exposes the 4-token bundle up front'),
+      };
+    })()`)
+    assert.equal(b1Check.hasZeroPostFetch, true, `B1 zero post-fetch check failed: ${JSON.stringify(b1Check)}`)
+    assert.equal(b1Check.hasUnlimitedCake, true, `B1 synthetic unlimited CAKE failed: ${JSON.stringify(b1Check)}`)
+    assert.equal(b1Check.hasAboveAtZero, true, `B1 USDC at 0% threshold failed: ${JSON.stringify(b1Check)}`)
+    assert.equal(b1Check.hasTradeoff, true, `B1 tradeoff disclosure missing: ${JSON.stringify(b1Check)}`)
 
     // Switch Run 1 -> Run 2 -> Run 3
     await cdp.eval(`document.querySelectorAll('.run-pill')[0].click()`)
@@ -566,8 +621,8 @@ async function main() {
     killTree(chrome.pid)
     killTree(server.pid)
     await sleep(300)
-    try { rmSync(PROFILE_DIR, { recursive: true, force: true }) } catch {}
-    try { rmSync(DOWNLOAD_DIR, { recursive: true, force: true }) } catch {}
+    try { rmSync(PROFILE_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 }) } catch {}
+    try { rmSync(DOWNLOAD_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 }) } catch {}
   }
   process.exit(0)
 }

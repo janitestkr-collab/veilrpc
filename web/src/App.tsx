@@ -25,6 +25,7 @@ import {
   type SsotValidationResult,
 } from './engine/ssotFormatters'
 import {
+  RAW_HARDENED_PROOF_JSON,
   RAW_ROUTING_PROOF_JSON,
   ROUTING_PROOF,
   ROUTING_PROOF_VALIDATION,
@@ -44,6 +45,7 @@ interface ProbeResult {
 export interface AppProps {
   proofInput?: unknown
   rawProofJson?: string
+  rawHardenedJson?: string
   validation?: SsotValidationResult
   initialShaVerification?: ShaVerification
 }
@@ -68,8 +70,9 @@ function formatSingleTargetFailure(report: TargetLeakProbeReport): ProbeResult {
 }
 
 export function App({
-  proofInput = ROUTING_PROOF,
+  proofInput,
   rawProofJson = RAW_ROUTING_PROOF_JSON,
+  rawHardenedJson = RAW_HARDENED_PROOF_JSON,
   validation,
   initialShaVerification,
 }: AppProps = {}) {
@@ -101,16 +104,36 @@ export function App({
   const fullCheckSeqRef = useRef<number>(0)
   const simSeqRef = useRef<number>(0)
 
+  // Single-parse from rawProofJson when proofInput is not explicitly injected by tests
+  const singleParsedProof = useMemo<{ value: unknown; parseError: string | null }>(() => {
+    if (proofInput !== undefined) {
+      return { value: proofInput, parseError: null }
+    }
+    if (rawProofJson === RAW_ROUTING_PROOF_JSON) {
+      return { value: ROUTING_PROOF, parseError: null }
+    }
+    try {
+      return { value: JSON.parse(rawProofJson), parseError: null }
+    } catch {
+      return { value: null, parseError: 'Raw routing proof JSON could not be parsed' }
+    }
+  }, [proofInput, rawProofJson])
+
+  const resolvedProofInput = singleParsedProof.value
+
   const proofValidation = useMemo<SsotValidationResult>(() => {
+    if (singleParsedProof.parseError) {
+      return { ok: false, issues: [singleParsedProof.parseError] }
+    }
     if (validation && !validation.ok) return validation
-    if (proofInput === ROUTING_PROOF && !validation) return ROUTING_PROOF_VALIDATION
-    return validateRoutingProof(proofInput)
-  }, [proofInput, validation])
+    if (resolvedProofInput === ROUTING_PROOF && !validation) return ROUTING_PROOF_VALIDATION
+    return validateRoutingProof(resolvedProofInput)
+  }, [resolvedProofInput, singleParsedProof.parseError, validation])
 
   // P1-1B: Short-circuit BEFORE deriveProofMetrics when SSOT fails validation
   const proofMetrics = useMemo(
-    () => (proofValidation.ok ? deriveProofMetrics(proofInput as RoutingProof) : null),
-    [proofInput, proofValidation.ok],
+    () => (proofValidation.ok ? deriveProofMetrics(resolvedProofInput as RoutingProof) : null),
+    [resolvedProofInput, proofValidation.ok],
   )
 
   useEffect(() => {
@@ -373,7 +396,7 @@ export function App({
     )
   }
 
-  const validProof = proofInput as RoutingProof
+  const validProof = resolvedProofInput as RoutingProof
   const lastReceipt = browserReceipts[0] ?? null
   const totalBlockedCount = validProof.receipts.length + totalSessionBlocks
 
@@ -494,6 +517,7 @@ export function App({
         onClose={() => setReportOpen(false)}
         proof={validProof}
         rawProofJson={rawProofJson}
+        rawHardenedJson={rawHardenedJson}
         browserReceipts={browserReceipts}
         sha256Hex={shaVerification.digest}
         shaStatus={shaVerification.status}
