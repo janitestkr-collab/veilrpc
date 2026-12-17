@@ -10,6 +10,12 @@ export const PRIOR_ROUTING_PROOF_SHA256 =
 export const PRIOR_HARDENING_PROOF_SHA256 =
   'c2c122c14a0b40a6d910cc127f5f001bdb7a49213836ff6f9e9107cc562beb58' as const
 
+export const EXPECTED_BATCHES_PER_FLOW = {
+  wallet_metadata_shield: 2,
+  defi_quote_simulation: 3,
+  contract_safety_agent: 4,
+} as const
+
 export type SocketObservationKind = 'directory' | 'gateway' | 'baseline' | 'bypass' | 'unknown'
 
 export type FailureStage =
@@ -485,14 +491,17 @@ export function evaluateHardenedEvidence(
   const sentBodySizes: number[] = []
   let allSentPaddingValid = true
 
-  // Track unique (flow, runIndex, batchIndex) -> reads, per-batch attempt records, and per-flow run indices
+  // Track unique (flow, runIndex, batchIndex) -> reads, per-batch attempt records, per-flow run indices, and per-(flow, runIndex) batches
   const batchAttempts = new Map<string, AttemptRecord[]>()
   const uniqueBatchReadsByFlow = new Map<string, Map<string, number>>()
   const attemptPostsByFlow = new Map<string, number>()
   const observedRunIndicesByFlow = new Map<string, Set<number>>()
+  const observedBatchesByFlowRun = new Map<string, Set<number>>()
+  const failedRunsByFlow = new Map<string, Set<number>>()
 
   for (const [idx, attempt] of doc.attempts.entries()) {
     const batchKey = `${attempt.flow}:${attempt.runIndex}:${attempt.batchIndex}`
+    const flowRunKey = `${attempt.flow}:${attempt.runIndex}`
     const list = batchAttempts.get(batchKey) ?? []
     list.push(attempt)
     batchAttempts.set(batchKey, list)
@@ -503,6 +512,27 @@ export function evaluateHardenedEvidence(
       observedRunIndicesByFlow.set(attempt.flow, flowRunSet)
     }
     flowRunSet.add(attempt.runIndex)
+
+    let runBatchSet = observedBatchesByFlowRun.get(flowRunKey)
+    if (!runBatchSet) {
+      runBatchSet = new Set<number>()
+      observedBatchesByFlowRun.set(flowRunKey, runBatchSet)
+    }
+    runBatchSet.add(attempt.batchIndex)
+
+    if (
+      attempt.requestedJitterMs < doc.jitterTargetMs.minMs ||
+      attempt.requestedJitterMs > doc.jitterTargetMs.maxMs
+    ) {
+      failReasons.push(
+        `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) requestedJitterMs=${attempt.requestedJitterMs} outside configured jitterTargetMs [${doc.jitterTargetMs.minMs}..${doc.jitterTargetMs.maxMs}]`,
+      )
+    }
+    if (attempt.requestedJitterMs > 0 && attempt.actualJitterMs <= 0) {
+      failReasons.push(
+        `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) requestedJitterMs=${attempt.requestedJitterMs} ms but recorded non-positive actualJitterMs=${attempt.actualJitterMs} ms`,
+      )
+    }
 
     let flowBatches = uniqueBatchReadsByFlow.get(attempt.flow)
     if (!flowBatches) {
@@ -522,6 +552,15 @@ export function evaluateHardenedEvidence(
       attempt.httpStatus !== null && (attempt.httpStatus < 200 || attempt.httpStatus >= 300)
     const isAttemptFailure =
       attempt.failureStage !== null || attempt.rpcOk === false || hasNon2xxHttp
+
+    if (isAttemptFailure) {
+      let failedRuns = failedRunsByFlow.get(attempt.flow)
+      if (!failedRuns) {
+        failedRuns = new Set<number>()
+        failedRunsByFlow.set(attempt.flow, failedRuns)
+      }
+      failedRuns.add(attempt.runIndex)
+    }
 
     if (attempt.sent) {
       sentAttempts++
@@ -649,6 +688,14 @@ export function evaluateHardenedEvidence(
       failReasons.push(
         `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) claims coverage="complete" with sawStart=${obs.sawStart}, workerCleanExit=${obs.workerCleanExit}`,
       )
+    } else if (
+      typeof obs.workerThreadId !== 'number' ||
+      !Number.isSafeInteger(obs.workerThreadId) ||
+      obs.workerThreadId < 1
+    ) {
+      failReasons.push(
+        `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) claims coverage="complete" without valid workerThreadId >= 1 (got ${String(obs.workerThreadId)})`,
+      )
     }
   }
 
@@ -724,16 +771,50 @@ export function evaluateHardenedEvidence(
       )
     }
     const runSet = observedRunIndicesByFlow.get(flowName) ?? new Set<number>()
+    const expectedBatches = EXPECTED_BATCHES_PER_FLOW[flowName]
+    const failedRuns = failedRunsByFlow.get(flowName) ?? new Set<number>()
+    let completeRunCount = 0
     for (const rIdx of runSet) {
       if (rIdx > summary.runsRequested) {
         failReasons.push(
           `Flow ${flowName} observed runIndex ${rIdx} exceeds runsRequested (${summary.runsRequested})`,
         )
       }
+      const batchSet = observedBatchesByFlowRun.get(`${flowName}:${rIdx}`) ?? new Set<number>()
+      const sortedBatches = [...batchSet].sort((a, b) => a - b)
+      let contiguousFromOne = sortedBatches.length > 0
+      for (let i = 0; i < sortedBatches.length; i++) {
+        if (sortedBatches[i] !== i + 1) {
+          contiguousFromOne = false
+          break
+        }
+      }
+      if (!contiguousFromOne) {
+        failReasons.push(
+          `Flow ${flowName} run #${rIdx} has non-contiguous batchIndex sequence [${sortedBatches.join(',')}] (expected contiguous 1..${expectedBatches})`,
+        )
+      }
+      if (sortedBatches.some((b) => b > expectedBatches)) {
+        failReasons.push(
+          `Flow ${flowName} run #${rIdx} recorded batchIndex exceeding expected ${expectedBatches} ([${sortedBatches.join(',')}])`,
+        )
+      }
+      if (contiguousFromOne && sortedBatches.length === expectedBatches) {
+        completeRunCount++
+      } else if (!failedRuns.has(rIdx) && sortedBatches.length !== expectedBatches) {
+        failReasons.push(
+          `Flow ${flowName} run #${rIdx} recorded ${sortedBatches.length}/${expectedBatches} expected batches ([${sortedBatches.join(',')}])`,
+        )
+      }
     }
     if (summary.runsSucceeded > 0 && runSet.size < summary.runsSucceeded) {
       failReasons.push(
         `Flow ${flowName} claims runsSucceeded=${summary.runsSucceeded} but only ${runSet.size} run(s) have attempt records`,
+      )
+    }
+    if (summary.runsSucceeded > 0 && completeRunCount < summary.runsSucceeded) {
+      failReasons.push(
+        `Flow ${flowName} claims runsSucceeded=${summary.runsSucceeded} but only ${completeRunCount} run(s) have complete contiguous batches 1..${expectedBatches}`,
       )
     }
     if ((summary.runsFailed > 0 || summary.runsAborted > 0) && sentAttempts > 0) {

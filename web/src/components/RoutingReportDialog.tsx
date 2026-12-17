@@ -668,7 +668,16 @@ export function RoutingReportDialog({
               </p>
               {LOCAL_REVIEW_VALIDATION.ok && LOCAL_REVIEW_PROOF && (
                 <p className="evidence-lane-meta tabular">
-                  Bundled B1 Offline Review ({localReviewShaStatus}): {LOCAL_REVIEW_PROOF.combinationsEvaluated} asset × threshold combinations, {LOCAL_REVIEW_PROOF.postSelectionExtraRpcCalls} post-selection RPCs, positive control caught {LOCAL_REVIEW_PROOF.positiveControl.observedExtraReads}/{LOCAL_REVIEW_PROOF.combinationsEvaluated}.
+                  Bundled B1 Offline Review (
+                  {localReviewShaStatus === 'verified'
+                    ? 'SHA-256 verified'
+                    : localReviewShaStatus === 'checking'
+                      ? 'verifying SHA-256'
+                      : `UNVERIFIED — SHA-256 ${localReviewShaStatus}`}
+                  ): {LOCAL_REVIEW_PROOF.combinationsEvaluated} asset × threshold combinations,{' '}
+                  {LOCAL_REVIEW_PROOF.postSelectionExtraRpcCalls} post-selection RPCs, positive control caught{' '}
+                  {LOCAL_REVIEW_PROOF.positiveControl.observedExtraReads}/
+                  {LOCAL_REVIEW_PROOF.combinationsEvaluated}.
                 </p>
               )}
             </div>
@@ -688,8 +697,19 @@ export function RoutingReportDialog({
                 </p>
               ) : activeHardenedEval?.ok && activeHardenedEval.document ? (
                 <p className="evidence-lane-copy tabular">
-                  {activeHardenedEval.computedVerdict} ({activeHardenedEval.document.source}),{' '}
-                  {activeHardenedEval.totalUniqueBatchReads} unique reads across{' '}
+                  {customHardened.status === 'idle'
+                    ? activeHardenedEval.computedVerdict === 'PASS' &&
+                      activeHardenedEval.consistentWithClaim
+                      ? hardenedShaStatus === 'verified'
+                        ? `Verified PASS (${activeHardenedEval.document.source})`
+                        : hardenedShaStatus === 'checking'
+                          ? `Internal PASS — verifying bundled SHA-256 (${activeHardenedEval.document.source})`
+                          : hardenedShaStatus === 'mismatch'
+                            ? `UNVERIFIED — bundled SHA-256 MISMATCH (internal check: PASS, ${activeHardenedEval.document.source})`
+                            : `UNVERIFIED — bundled SHA-256 error (internal check: PASS, ${activeHardenedEval.document.source})`
+                      : `${activeHardenedEval.computedVerdict} (${activeHardenedEval.document.source})`
+                    : `Internal ${activeHardenedEval.computedVerdict} (unpinned upload, ${activeHardenedEval.document.source})`}
+                  , {activeHardenedEval.totalUniqueBatchReads} unique reads across{' '}
                   {activeHardenedEval.sentAttempts} sent POSTs,{' '}
                   {activeHardenedEval.allSent4096ZeroSpread
                     ? '4,096 B with 0 B spread'
@@ -703,11 +723,21 @@ export function RoutingReportDialog({
               )}
               {customHardened.status === 'idle' && (
                 <p className="evidence-lane-meta tabular">
-                  Bundled receipt SHA-256: {hardenedShaStatus}
-                  {hardenedShaVerification?.digest
-                    ? ` (${shortHex(hardenedShaVerification.digest, 8, 6)})`
-                    : ''}
-                  , parent proof pinned.
+                  {hardenedShaStatus === 'verified'
+                    ? `Bundled receipt SHA-256: verified${
+                        hardenedShaVerification?.digest
+                          ? ` (${shortHex(hardenedShaVerification.digest, 8, 6)})`
+                          : ''
+                      }; export enabled, parent proof pinned.`
+                    : hardenedShaStatus === 'checking'
+                      ? 'Bundled receipt SHA-256: checking — full verification and export pending.'
+                      : hardenedShaStatus === 'mismatch'
+                        ? `Bundled receipt SHA-256: MISMATCH${
+                            hardenedShaVerification?.digest
+                              ? ` (${shortHex(hardenedShaVerification.digest, 8, 6)})`
+                              : ''
+                          } — differs from pinned digest; verified export disabled.`
+                        : 'Bundled receipt SHA-256: hash error — full verification unavailable; verified export disabled.'}
                 </p>
               )}
               {customHardened.status === 'loaded' && (

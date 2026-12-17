@@ -366,9 +366,12 @@ test('B2 failover stops immediately on HTTP 429 and HTTP 400 and preserves all 1
           plan.flatMap((step, i) => (step === 'stale' ? [[gateways[i], 'stale'] as const] : [])),
         ),
       },
-      async (job) => {
+      async (job, signal) => {
         const step = plan[gateways.indexOf(job.gateway)]
-        if (step === 'timeout') return new Promise<never>(() => {})
+        if (step === 'timeout')
+          return new Promise<never>((_, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+          })
         if (step === 'transport') throw Error('offline transport failure')
         if (step === 'unhealthy') return null
         const decoded = JSON.parse(job.body) as RpcRead
@@ -480,10 +483,114 @@ test('B2 P1-4 per-session guard receipt snapshots freeze on close() and are neve
   // Close B -> B freezes at 2, global fetch restored, NEITHER closed session resets to 0
   await sessionB.close()
   assert.equal(activeVeilReaderSessions(), 0)
-  assert.equal(sessionA.receipt.guardReceipts().length, 1, 'Closed session A must preserve accumulated count after B closes')
-  assert.equal(sessionB.receipt.guardReceipts().length, 2, 'Closed session B must preserve accumulated count after close')
+  const aAfterClose = sessionA.receipt.guardReceipts()
+  const bAfterClose = sessionB.receipt.guardReceipts()
+  assert.equal(aAfterClose.length, 1, 'Closed session A must preserve accumulated count after B closes')
+  assert.equal(bAfterClose.length, 2, 'Closed session B must preserve accumulated count after close')
+
+  // P1-4: Individual receipt objects and arrays must be deep-cloned and frozen across concurrent sessions
+  assert.notEqual(aAfterClose[0], bAfterClose[0], 'Sessions A and B must NOT share the same Receipt object reference')
+  assert.equal(Object.isFrozen(aAfterClose), true)
+  assert.equal(Object.isFrozen(bAfterClose), true)
+  assert.equal(Object.isFrozen(aAfterClose[0]), true)
+  assert.equal(Object.isFrozen(bAfterClose[0]), true)
+  const origDecisionMs = aAfterClose[0].decisionMs
+  assert.throws(() => {
+    ;(bAfterClose[0] as { decisionMs: number }).decisionMs = 999
+  }, TypeError)
+  assert.throws(() => {
+    ;(bAfterClose as unknown as Array<unknown>).push({ event: 'bypass-blocked', host: 'x', decisionMs: 1 })
+  }, TypeError)
+  assert.equal(
+    sessionA.receipt.guardReceipts()[0].decisionMs,
+    origDecisionMs,
+    'Session A receipt decisionMs must remain immutable after mutation attempt on Session B',
+  )
+  assert.equal(
+    sessionB.receipt.guardReceipts()[0].decisionMs,
+    origDecisionMs,
+    'Session B receipt decisionMs must remain immutable after mutation attempt',
+  )
   assert.equal(native.mock.callCount(), 0)
   assert.equal(globalThis.fetch, native)
+})
+
+test('B2 P1-1 aborts fail-closed WITHOUT invoking backup B when gateway A cleanup exceeds cleanupGraceMs (680ms vs 500ms)', async () => {
+  const events: string[] = []
+  let lateCleanupTimer: NodeJS.Timeout | undefined
+  const router = new OfflineRouter(
+    { gateways: gateways.slice(0, 2), timeoutMs: 20, cleanupGraceMs: 500 },
+    async (job, signal, hooks) => {
+      if (job.gateway === gateways[0]) {
+        events.push('A-start')
+        return await new Promise((resolve) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              events.push('A-abort')
+              lateCleanupTimer = setTimeout(() => {
+                events.push('A-late-cleanup')
+                hooks?.onMetrics?.({
+                  sent: true,
+                  bodyMeasurement: null,
+                  responseBytes: null,
+                  httpStatus: null,
+                  setupRelMs: 1,
+                  sendRelMs: 2,
+                  completeRelMs: 700,
+                  failureStage: 'timeout',
+                  workerObservation: {
+                    coverage: 'partial',
+                    sawStart: true,
+                    sawFinal: false,
+                    workerCleanExit: false,
+                    workerThreadId: 202,
+                    guardBlocks: 0,
+                    socketCounts: { directory: 0, gateway: 0, baseline: 0, bypass: 0, unknown: 0 },
+                  },
+                })
+                resolve({ status: 200, body: JSON.stringify({ id: 1, jsonrpc: '2.0', result: '0xbad' }) })
+              }, 680)
+            },
+            { once: true },
+          )
+        })
+      }
+      events.push('B-start')
+      return { status: 200, body: JSON.stringify({ id: 1, jsonrpc: '2.0', result: '0x66' }) }
+    },
+  )
+
+  let caught: FailClosedExhaustedError | undefined
+  try {
+    await assert.rejects(
+      router.route('bsc', { jsonrpc: '2.0', id: 1, method: 'eth_blockNumber', params: [] }, noWait),
+      (err: unknown) => {
+        assert.ok(err instanceof FailClosedExhaustedError)
+        caught = err
+        return true
+      },
+    )
+    assert.ok(caught)
+    assert.deepEqual(events, ['A-start', 'A-abort'], 'Backup gateway B must NEVER be invoked while A cleanup is unresolved')
+    assert.equal(caught!.telemetry.attempts.length, 1)
+    assert.deepEqual(caught!.telemetry.rotatedGateways, [])
+    assert.equal(caught!.telemetry.cleanupUnresolved, true)
+    assert.equal(caught!.telemetry.clearnetAttempts, 0)
+    assert.equal(caught!.telemetry.attempts[0].outcome, 'timeout')
+    assert.equal(caught!.telemetry.attempts[0].cleanupStatus, 'unresolved-timeout')
+    assert.ok(caught!.telemetry.attempts[0].metrics, 'Unresolved cleanup telemetry must be preserved on A')
+    assert.equal(caught!.telemetry.attempts[0].metrics!.workerObservation.coverage, 'unobserved')
+    assert.equal(caught!.telemetry.attempts[0].metrics!.workerObservation.workerCleanExit, false)
+
+    // Wait past the 680ms delayed cleanup and verify B is STILL never called and A's unresolved telemetry was NOT overwritten
+    await new Promise((r) => setTimeout(r, 250))
+    assert.ok(!events.includes('B-start'), 'Backup gateway B must remain uninvoked even after delayed cleanup fires')
+    assert.equal(caught!.telemetry.attempts[0].cleanupStatus, 'unresolved-timeout')
+    assert.equal(caught!.telemetry.attempts[0].metrics!.workerObservation.coverage, 'unobserved')
+  } finally {
+    if (lateCleanupTimer) clearTimeout(lateCleanupTimer)
+  }
 })
 
 test('B2 public consumer script runs strictly offline using only public veilrpc-core exports', async () => {

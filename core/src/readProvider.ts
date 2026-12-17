@@ -74,6 +74,10 @@ export type VeilReader = {
 let activeGuard: ReturnType<typeof installLeakGuard> | null = null
 let activeGuardRefs = 0
 
+function cloneAndFreezeReceipts(source: readonly Receipt[]): readonly Receipt[] {
+  return Object.freeze(source.map((r) => Object.freeze(structuredClone(r))))
+}
+
 function acquireSessionGuard() {
   if (activeGuardRefs === 0) {
     activeGuard = installLeakGuard()
@@ -84,13 +88,17 @@ function acquireSessionGuard() {
   let frozenReceipts: readonly Receipt[] | null = null
   return {
     receipts: () => {
-      if (frozenReceipts !== null) return [...frozenReceipts]
-      return activeGuard ? activeGuard.receipts.slice(startIndex) : []
+      if (frozenReceipts !== null) return cloneAndFreezeReceipts(frozenReceipts)
+      return activeGuard
+        ? cloneAndFreezeReceipts(activeGuard.receipts.slice(startIndex))
+        : Object.freeze([])
     },
     release() {
       if (released) return
       released = true
-      frozenReceipts = activeGuard ? activeGuard.receipts.slice(startIndex) : []
+      frozenReceipts = activeGuard
+        ? cloneAndFreezeReceipts(activeGuard.receipts.slice(startIndex))
+        : Object.freeze([])
       activeGuardRefs = Math.max(0, activeGuardRefs - 1)
       if (activeGuardRefs === 0 && activeGuard) {
         const g = activeGuard

@@ -1,4 +1,5 @@
 import { BaseError } from 'viem'
+import { emptySocketCounts } from './attemptEvidence.js'
 import { endpoints } from './leakGuard.js'
 import {
   isolatedAttempt,
@@ -28,6 +29,7 @@ export type Attempt = {
   elapsedMs: number
   requestedJitterMs?: number
   actualJitterMs?: number
+  cleanupStatus?: 'completed' | 'unresolved-timeout'
   metrics?: IprAttemptMetrics
 }
 export type FailoverTelemetry = {
@@ -40,11 +42,15 @@ export type FailoverTelemetry = {
    */
   clearnetAttempts: 0
   elapsedMs: number
+  cleanupUnresolved?: boolean
 }
 // viem passes BaseError through instead of wrapping it in UnknownRpcError.
 export class FailClosedExhaustedError extends BaseError {
-  constructor(readonly telemetry: FailoverTelemetry) {
-    super('All Nym IPRs exhausted. Direct RPC is disabled.', { name: 'FailClosedExhaustedError' })
+  constructor(
+    readonly telemetry: FailoverTelemetry,
+    message = 'All Nym IPRs exhausted. Direct RPC is disabled.',
+  ) {
+    super(message, { name: 'FailClosedExhaustedError' })
   }
 }
 
@@ -138,6 +144,7 @@ export class IprFailoverRouter {
       })
       let reply: IprReply
       let capturedMetrics: IprAttemptMetrics | undefined
+      let attemptFinalized = false
       const sendPromise = this.send(
         {
           gateway,
@@ -151,23 +158,25 @@ export class IprFailoverRouter {
         controller.signal,
         {
           onMetrics(metrics) {
-            capturedMetrics = metrics
+            if (!attemptFinalized) {
+              capturedMetrics = metrics
+            }
           },
         },
       )
       // Prevent unhandled rejections if the deadline wins and sendPromise rejects during cleanup.
       void sendPromise.catch(() => {})
 
-      const awaitSendCleanup = async () => {
+      const awaitSendCleanup = async (): Promise<'completed' | 'unresolved-timeout'> => {
         let graceTimer: NodeJS.Timeout | undefined
         try {
-          await Promise.race([
+          return await Promise.race([
             sendPromise.then(
-              () => undefined,
-              () => undefined,
+              () => 'completed' as const,
+              () => 'completed' as const,
             ),
-            new Promise<void>((resolve) => {
-              graceTimer = setTimeout(resolve, this.cleanupGraceMs)
+            new Promise<'unresolved-timeout'>((resolve) => {
+              graceTimer = setTimeout(() => resolve('unresolved-timeout'), this.cleanupGraceMs)
             }),
           ])
         } finally {
@@ -178,11 +187,49 @@ export class IprFailoverRouter {
       try {
         reply = await Promise.race([sendPromise, deadline])
       } catch (err) {
+        let cleanupOutcome: 'completed' | 'unresolved-timeout' | undefined
         if (timedOut || abortedByCaller) {
           // Wait for aborted/timed-out worker cleanup and partial metrics BEFORE rotating or returning.
-          await awaitSendCleanup()
+          // Never rotate to backup gateway B while gateway A's worker cleanup is still unresolved.
+          cleanupOutcome = await awaitSendCleanup()
+          attempt.cleanupStatus = cleanupOutcome
         }
+        attemptFinalized = true
         if (capturedMetrics) attempt.metrics = capturedMetrics
+        if (cleanupOutcome === 'unresolved-timeout') {
+          telemetry.cleanupUnresolved = true
+          if (!attempt.metrics) {
+            attempt.metrics = {
+              sent: false,
+              bodyMeasurement: null,
+              responseBytes: null,
+              httpStatus: null,
+              setupRelMs: null,
+              sendRelMs: null,
+              completeRelMs: performance.now() - begin,
+              failureStage: timedOut ? 'timeout' : 'aborted',
+              workerObservation: {
+                coverage: 'unobserved',
+                sawStart: false,
+                sawFinal: false,
+                workerCleanExit: false,
+                workerThreadId: null,
+                guardBlocks: 0,
+                socketCounts: emptySocketCounts(),
+              },
+            }
+          }
+          attempt.outcome = timedOut ? 'timeout' : 'transport'
+          attempt.elapsedMs = performance.now() - begin
+          telemetry.elapsedMs = performance.now() - start
+          if (abortedByCaller) {
+            throw err
+          }
+          throw new FailClosedExhaustedError(
+            telemetry,
+            'Previous Nym IPR attempt cleanup did not finish within cleanupGraceMs; aborted fail-closed without rotating to backup gateway.',
+          )
+        }
         if (abortedByCaller) {
           attempt.outcome = 'transport'
           telemetry.elapsedMs = performance.now() - start
@@ -191,6 +238,7 @@ export class IprFailoverRouter {
         attempt.outcome = timedOut || controller.signal.aborted ? 'timeout' : 'transport'
         continue
       } finally {
+        attemptFinalized = true
         clearTimeout(timer!)
         if (outerSignal) outerSignal.removeEventListener('abort', onOuterAbort)
         attempt.elapsedMs = performance.now() - begin

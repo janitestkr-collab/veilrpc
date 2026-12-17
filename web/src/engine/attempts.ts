@@ -2,6 +2,12 @@ export const HARDENED_SCHEMA = 'VeilRPC/Hardened/1' as const
 export const LOCAL_REVIEW_SCHEMA = 'VeilRPC/LocalReview/1' as const
 export const BATCH_FLOOR_BYTES = 4096
 
+export const EXPECTED_BATCHES_PER_FLOW = {
+  wallet_metadata_shield: 2,
+  defi_quote_simulation: 3,
+  contract_safety_agent: 4,
+} as const
+
 export const EXPECTED_PARENT_ROUTING_SHA256 =
   '0541805715a2e24e3ba931a9300a8fcaaa0994e2d83a414ef6f13fddac38f8f5' as const
 export const EXPECTED_COMPANION_HARDENING_SHA256 =
@@ -9,7 +15,7 @@ export const EXPECTED_COMPANION_HARDENING_SHA256 =
 export const EXPECTED_BUNDLED_LOCAL_REVIEW_SHA256 =
   'c7c7925a2c1fed317877ec190443e5ea9d39e30c46499045cdbc9251aff33f18' as const
 export const EXPECTED_BUNDLED_HARDENED_SHA256 =
-  'e928ff9ccac0bee567075133f6c1b32a5decf1f9e931cf125102bde7686d3a5a' as const
+  'f2a9db4bf0b63d754acbfbe8754a578ae6a916c30ee39bfad4b2be5d69c72f03' as const
 
 export type HardenedSource = 'live-node' | 'offline-scripted'
 export type HardenedVerdict = 'PASS' | 'FAIL' | 'UNKNOWN'
@@ -190,6 +196,10 @@ const SOCKET_KEYS = ['directory', 'gateway', 'baseline', 'bypass', 'unknown'] as
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+function hasOwn(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key)
 }
 
 function isNonNegInt(v: unknown): v is number {
@@ -424,13 +434,22 @@ export function parseAndEvaluateHardenedJson(
     )
   }
 
+  let jitterMin = 0
+  let jitterMax = Number.POSITIVE_INFINITY
+  let jitterRangeValid = false
   if (
     !isRecord(parsed.jitterTargetMs) ||
+    !hasOwn(parsed.jitterTargetMs, 'minMs') ||
+    !hasOwn(parsed.jitterTargetMs, 'maxMs') ||
     !isNonNegInt(parsed.jitterTargetMs.minMs) ||
     !isNonNegInt(parsed.jitterTargetMs.maxMs) ||
     parsed.jitterTargetMs.maxMs < parsed.jitterTargetMs.minMs
   ) {
     failReasons.push('Invalid jitterTargetMs range')
+  } else {
+    jitterMin = parsed.jitterTargetMs.minMs
+    jitterMax = parsed.jitterTargetMs.maxMs
+    jitterRangeValid = true
   }
 
   let sentAttempts = 0
@@ -447,30 +466,74 @@ export function parseAndEvaluateHardenedJson(
   const attemptPostsByFlow = new Map<string, number>()
   const firstRunBodiesByFlow = new Map<string, number[]>()
   const observedRunIndicesByFlow = new Map<string, Set<number>>()
+  const observedBatchesByFlowRun = new Map<string, Set<number>>()
+  const failedRunsByFlow = new Map<string, Set<number>>()
 
   for (let idx = 0; idx < doc.attempts.length; idx++) {
     const a = doc.attempts[idx]
-    if (
-      !isRecord(a) ||
-      !isPosInt(a.runIndex) ||
-      typeof a.flow !== 'string' ||
-      !VALID_FLOWS.has(a.flow) ||
-      !isPosInt(a.batchIndex) ||
-      !isPosInt(a.attemptIndex) ||
-      (a.network !== 'bsc' && a.network !== 'opbnb') ||
-      !isPosInt(a.reads) ||
-      typeof a.sent !== 'boolean' ||
-      (a.rpcOk !== null && typeof a.rpcOk !== 'boolean') ||
-      (a.httpStatus !== null &&
-        (!isNonNegInt(a.httpStatus) || a.httpStatus < 100 || a.httpStatus > 599)) ||
-      (a.failureStage !== null &&
-        (typeof a.failureStage !== 'string' || !VALID_STAGES.has(a.failureStage)))
-    ) {
-      failReasons.push(`Attempt #${idx + 1} has invalid structural fields`)
+    if (!isRecord(a)) {
+      failReasons.push(`Attempt #${idx + 1} is not an object`)
+      continue
+    }
+    const rawAttempt = a as Record<string, unknown>
+    const requiredAttemptValid =
+      hasOwn(rawAttempt, 'runIndex') &&
+      isPosInt(rawAttempt.runIndex) &&
+      hasOwn(rawAttempt, 'flow') &&
+      typeof rawAttempt.flow === 'string' &&
+      VALID_FLOWS.has(rawAttempt.flow) &&
+      hasOwn(rawAttempt, 'batchIndex') &&
+      isPosInt(rawAttempt.batchIndex) &&
+      hasOwn(rawAttempt, 'attemptIndex') &&
+      isPosInt(rawAttempt.attemptIndex) &&
+      hasOwn(rawAttempt, 'network') &&
+      (rawAttempt.network === 'bsc' || rawAttempt.network === 'opbnb') &&
+      hasOwn(rawAttempt, 'reads') &&
+      isPosInt(rawAttempt.reads) &&
+      hasOwn(rawAttempt, 'routeAlias') &&
+      typeof rawAttempt.routeAlias === 'string' &&
+      rawAttempt.routeAlias.length >= 1 &&
+      rawAttempt.routeAlias.length <= 48 &&
+      hasOwn(rawAttempt, 'requestedJitterMs') &&
+      isNonNegInt(rawAttempt.requestedJitterMs) &&
+      hasOwn(rawAttempt, 'actualJitterMs') &&
+      isNonNegNum(rawAttempt.actualJitterMs) &&
+      hasOwn(rawAttempt, 'setupRelMs') &&
+      (rawAttempt.setupRelMs === null || isNonNegNum(rawAttempt.setupRelMs)) &&
+      hasOwn(rawAttempt, 'sendRelMs') &&
+      (rawAttempt.sendRelMs === null || isNonNegNum(rawAttempt.sendRelMs)) &&
+      hasOwn(rawAttempt, 'completeRelMs') &&
+      isNonNegNum(rawAttempt.completeRelMs) &&
+      hasOwn(rawAttempt, 'sent') &&
+      typeof rawAttempt.sent === 'boolean' &&
+      hasOwn(rawAttempt, 'compactBytes') &&
+      (rawAttempt.compactBytes === null || isNonNegInt(rawAttempt.compactBytes)) &&
+      hasOwn(rawAttempt, 'expectedBucket') &&
+      (rawAttempt.expectedBucket === null || isNonNegInt(rawAttempt.expectedBucket)) &&
+      hasOwn(rawAttempt, 'bodyBytes') &&
+      (rawAttempt.bodyBytes === null || isNonNegInt(rawAttempt.bodyBytes)) &&
+      hasOwn(rawAttempt, 'paddingValid') &&
+      (rawAttempt.paddingValid === null || typeof rawAttempt.paddingValid === 'boolean') &&
+      hasOwn(rawAttempt, 'responseBytes') &&
+      (rawAttempt.responseBytes === null || isNonNegInt(rawAttempt.responseBytes)) &&
+      hasOwn(rawAttempt, 'httpStatus') &&
+      (rawAttempt.httpStatus === null ||
+        (isNonNegInt(rawAttempt.httpStatus) &&
+          rawAttempt.httpStatus >= 100 &&
+          rawAttempt.httpStatus <= 599)) &&
+      hasOwn(rawAttempt, 'rpcOk') &&
+      (rawAttempt.rpcOk === null || typeof rawAttempt.rpcOk === 'boolean') &&
+      hasOwn(rawAttempt, 'failureStage') &&
+      (rawAttempt.failureStage === null ||
+        (typeof rawAttempt.failureStage === 'string' && VALID_STAGES.has(rawAttempt.failureStage)))
+
+    if (!requiredAttemptValid) {
+      failReasons.push(`Attempt #${idx + 1} missing required key(s) or has invalid structural fields`)
       continue
     }
 
     const batchKey = `${a.flow}:${a.runIndex}:${a.batchIndex}`
+    const flowRunKey = `${a.flow}:${a.runIndex}`
     const seq = batchAttempts.get(batchKey) ?? []
     seq.push(a)
     batchAttempts.set(batchKey, seq)
@@ -481,6 +544,24 @@ export function parseAndEvaluateHardenedJson(
       observedRunIndicesByFlow.set(a.flow, flowRuns)
     }
     flowRuns.add(a.runIndex)
+
+    let runBatches = observedBatchesByFlowRun.get(flowRunKey)
+    if (!runBatches) {
+      runBatches = new Set<number>()
+      observedBatchesByFlowRun.set(flowRunKey, runBatches)
+    }
+    runBatches.add(a.batchIndex)
+
+    if (jitterRangeValid && (a.requestedJitterMs < jitterMin || a.requestedJitterMs > jitterMax)) {
+      failReasons.push(
+        `Attempt #${idx + 1} (${batchKey}#${a.attemptIndex}) requestedJitterMs=${a.requestedJitterMs} outside configured jitterTargetMs [${jitterMin}..${jitterMax}]`,
+      )
+    }
+    if (a.requestedJitterMs > 0 && a.actualJitterMs <= 0) {
+      failReasons.push(
+        `Attempt #${idx + 1} (${batchKey}#${a.attemptIndex}) requestedJitterMs=${a.requestedJitterMs} ms but recorded non-positive actualJitterMs=${a.actualJitterMs} ms`,
+      )
+    }
 
     let flowBatches = uniqueBatchReadsByFlow.get(a.flow)
     if (!flowBatches) {
@@ -496,6 +577,14 @@ export function parseAndEvaluateHardenedJson(
 
     const hasNon2xxHttp = a.httpStatus !== null && (a.httpStatus < 200 || a.httpStatus >= 300)
     const isAttemptFailure = a.failureStage !== null || a.rpcOk === false || hasNon2xxHttp
+    if (isAttemptFailure) {
+      let failedRuns = failedRunsByFlow.get(a.flow)
+      if (!failedRuns) {
+        failedRuns = new Set<number>()
+        failedRunsByFlow.set(a.flow, failedRuns)
+      }
+      failedRuns.add(a.runIndex)
+    }
 
     if (a.sent) {
       sentAttempts++
@@ -596,14 +685,31 @@ export function parseAndEvaluateHardenedJson(
       )
       continue
     }
+    const obsRecord = obs as unknown as Record<string, unknown>
     if (
+      !hasOwn(obsRecord, 'sawStart') ||
       typeof obs.sawStart !== 'boolean' ||
+      !hasOwn(obsRecord, 'sawFinal') ||
       typeof obs.sawFinal !== 'boolean' ||
+      !hasOwn(obsRecord, 'workerCleanExit') ||
       typeof obs.workerCleanExit !== 'boolean' ||
+      !hasOwn(obsRecord, 'guardBlocks') ||
       !isNonNegInt(obs.guardBlocks) ||
+      !hasOwn(obsRecord, 'coverage') ||
       (obs.coverage !== 'complete' && obs.coverage !== 'partial' && obs.coverage !== 'unobserved')
     ) {
       failReasons.push(`Attempt #${idx + 1} malformed workerObservation flags`)
+      continue
+    }
+    if (
+      hasOwn(obsRecord, 'workerThreadId') &&
+      obsRecord.workerThreadId !== undefined &&
+      obsRecord.workerThreadId !== null &&
+      !isPosInt(obsRecord.workerThreadId)
+    ) {
+      failReasons.push(
+        `Attempt #${idx + 1} has invalid workerThreadId (${String(obsRecord.workerThreadId)}; expected integer >= 1 or null)`,
+      )
       continue
     }
 
@@ -627,6 +733,10 @@ export function parseAndEvaluateHardenedJson(
     } else if (!obs.sawStart || !obs.workerCleanExit) {
       failReasons.push(
         `Attempt #${idx + 1} claims coverage="complete" with sawStart=${obs.sawStart}, workerCleanExit=${obs.workerCleanExit}`,
+      )
+    } else if (!isPosInt(obs.workerThreadId)) {
+      failReasons.push(
+        `Attempt #${idx + 1} claims coverage="complete" without valid workerThreadId >= 1 (got ${String(obs.workerThreadId)})`,
       )
     }
   }
@@ -704,14 +814,48 @@ export function parseAndEvaluateHardenedJson(
       failReasons.push(`Flow ${fk} attemptPostCount mismatch (${summary.attemptPostCount} vs ${flowPosts})`)
     }
     const runSet = observedRunIndicesByFlow.get(fk) ?? new Set<number>()
+    const expectedBatches = EXPECTED_BATCHES_PER_FLOW[fk]
+    const failedRuns = failedRunsByFlow.get(fk) ?? new Set<number>()
+    let completeRunCount = 0
     for (const rIdx of runSet) {
       if (rIdx > summary.runsRequested) {
         failReasons.push(`Flow ${fk} observed runIndex ${rIdx} exceeds runsRequested (${summary.runsRequested})`)
+      }
+      const batchSet = observedBatchesByFlowRun.get(`${fk}:${rIdx}`) ?? new Set<number>()
+      const sortedBatches = [...batchSet].sort((a, b) => a - b)
+      let contiguousFromOne = sortedBatches.length > 0
+      for (let i = 0; i < sortedBatches.length; i++) {
+        if (sortedBatches[i] !== i + 1) {
+          contiguousFromOne = false
+          break
+        }
+      }
+      if (!contiguousFromOne) {
+        failReasons.push(
+          `Flow ${fk} run #${rIdx} has non-contiguous batchIndex sequence [${sortedBatches.join(',')}] (expected contiguous 1..${expectedBatches})`,
+        )
+      }
+      if (sortedBatches.some((b) => b > expectedBatches)) {
+        failReasons.push(
+          `Flow ${fk} run #${rIdx} recorded batchIndex exceeding expected ${expectedBatches} ([${sortedBatches.join(',')}])`,
+        )
+      }
+      if (contiguousFromOne && sortedBatches.length === expectedBatches) {
+        completeRunCount++
+      } else if (!failedRuns.has(rIdx) && sortedBatches.length !== expectedBatches) {
+        failReasons.push(
+          `Flow ${fk} run #${rIdx} recorded ${sortedBatches.length}/${expectedBatches} expected batches ([${sortedBatches.join(',')}])`,
+        )
       }
     }
     if (summary.runsSucceeded > 0 && runSet.size < summary.runsSucceeded) {
       failReasons.push(
         `Flow ${fk} claims runsSucceeded=${summary.runsSucceeded} with only ${runSet.size} run(s) recorded`,
+      )
+    }
+    if (summary.runsSucceeded > 0 && completeRunCount < summary.runsSucceeded) {
+      failReasons.push(
+        `Flow ${fk} claims runsSucceeded=${summary.runsSucceeded} but only ${completeRunCount} run(s) have complete contiguous batches 1..${expectedBatches}`,
       )
     }
     if ((summary.runsFailed > 0 || summary.runsAborted > 0) && sentAttempts > 0) {

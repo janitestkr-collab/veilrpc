@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import {
   emptySocketCounts,
   evaluateHardenedEvidence,
@@ -20,6 +20,28 @@ import { defaultJitter, type Jitter } from '../src/trafficShaping.js'
 import { gateways, OfflineRouter } from './privacyScenarios.js'
 
 export const PARENT_BASE_COMMIT = '9c88c10' as const
+
+export function computeCoreSourceRevision(coreRootUrl: URL = new URL('../../', import.meta.url)): string {
+  const pkgJson = JSON.parse(readFileSync(new URL('package.json', coreRootUrl), 'utf8')) as {
+    name?: string
+    version?: string
+  }
+  const pkgLabel = `${pkgJson.name ?? 'veilrpc-core'}@${pkgJson.version ?? '0.1.0'}`
+  const srcDirUrl = new URL('src/', coreRootUrl)
+  const srcFiles = readdirSync(srcDirUrl)
+    .filter((name) => name.endsWith('.ts'))
+    .sort()
+  const hash = createHash('sha256')
+  hash.update(`schema:${HARDENED_SCHEMA}\0`, 'utf8')
+  hash.update(`pkg:${pkgLabel}\0`, 'utf8')
+  for (const file of srcFiles) {
+    const content = readFileSync(new URL(file, srcDirUrl), 'utf8').replace(/\r\n/g, '\n')
+    hash.update(`src/${file}\0`, 'utf8')
+    hash.update(content, 'utf8')
+    hash.update('\0', 'utf8')
+  }
+  return `${pkgLabel}+src-sha256:${hash.digest('hex')}`
+}
 
 export async function buildOfflineHardenedEvidence(
   options: {
@@ -49,9 +71,9 @@ export async function buildOfflineHardenedEvidence(
     readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
   ) as { name?: string; version?: string; dependencies?: Record<string, string> }
   const sdkVersion = pkgJson.dependencies?.['@nymproject/mix-fetch'] ?? '3.1.2'
-  const pkgLabel = `${pkgJson.name ?? 'veilrpc-core'}@${pkgJson.version ?? '0.1.0'}`
   const parentBaseCommit = options.parentBaseCommit ?? PARENT_BASE_COMMIT
-  const buildRevision = options.buildRevision ?? `${pkgLabel} (post-${parentBaseCommit})`
+  const buildRevision =
+    options.buildRevision ?? computeCoreSourceRevision(new URL('../../', import.meta.url))
 
   const attempts: AttemptRecord[] = []
   const flowNames = [
@@ -241,6 +263,23 @@ export async function buildOfflineHardenedEvidence(
       }
     }
 
+    const totalUniqueReads = Object.values(flowStats).reduce((sum, s) => sum + s.uniqueBatchReads, 0)
+    const totalSentPosts = Object.values(flowStats).reduce((sum, s) => sum + s.attemptPostCount, 0)
+    const totalForbiddenSockets = attempts.reduce(
+      (sum, a) =>
+        sum + a.workerObservation.socketCounts.bypass + a.workerObservation.socketCounts.unknown,
+      0,
+    )
+    const uniqueWorkerCount = new Set(
+      attempts
+        .map((a) => a.workerObservation.workerThreadId)
+        .filter((id): id is number => id !== null && id !== undefined),
+    ).size
+    const jitterRangeLabel =
+      activeJitter.minMs === activeJitter.maxMs
+        ? `${activeJitter.minMs} ms`
+        : `${activeJitter.minMs}-${activeJitter.maxMs} ms`
+
     const doc: HardenedEvidence = {
       schema: HARDENED_SCHEMA,
       source: 'offline-scripted',
@@ -284,8 +323,7 @@ export async function buildOfflineHardenedEvidence(
       failoverExperiment: {
         kind: 'offline-scripted',
         rotationsObserved: 0,
-        summary:
-          'Offline scripted audit ran 3 flows x 3 runs across 27 real isolated Node worker_threads (87 unique reads across 27 padded 4,096 B POST attempts, real 20-120 ms waitForJitterMeasured timers, 0 forbidden worker sockets, parent-verified exit code 0). Live Nym hardened execution and live IPR rotation remain unmeasured until explicitly approved live execution.',
+        summary: `Offline scripted audit ran ${flowNames.length} flows x ${targetRuns} run${targetRuns === 1 ? '' : 's'} across ${uniqueWorkerCount} real isolated Node worker_threads (${totalUniqueReads} unique reads across ${totalSentPosts} padded 4,096 B POST attempts, real ${jitterRangeLabel} waitForJitterMeasured timers, ${totalForbiddenSockets} forbidden worker sockets, parent-verified exit code 0). Live Nym hardened execution and live IPR rotation remain unmeasured until explicitly approved live execution.`,
       },
       verdict: 'PASS',
       verdictReasons: [],

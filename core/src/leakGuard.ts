@@ -52,9 +52,17 @@ export function installLeakGuard(hosts: readonly string[] = rpcHosts) {
     const url = new URL(input instanceof Request ? input.url : String(input))
     const host = normalize(url.hostname)
     if (blocked.has(host)) {
-      const receipt: Receipt = { event: 'bypass-blocked', host, decisionMs: performance.now() - start }
+      const receipt: Receipt = Object.freeze({
+        event: 'bypass-blocked',
+        host,
+        decisionMs: performance.now() - start,
+      })
       receipts.push(receipt)
-      return Promise.reject(Object.assign(new Error('bypass-blocked: ' + host), { receipt }))
+      return Promise.reject(
+        Object.assign(new Error('bypass-blocked: ' + host), {
+          receipt: Object.freeze({ ...receipt }),
+        }),
+      )
     }
     // Native fetch follows redirects internally, beyond the wrapper.
     return original(input, { ...init, redirect: 'error' })

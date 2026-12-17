@@ -293,6 +293,20 @@ test('B3 verifier enforces all Audit Table rows (P0-1) WITHOUT forbidden sockets
   assert.equal(freshEval.allSent4096ZeroSpread, true)
   assert.ok(freshOneRun.attempts.every((a) => (a.workerObservation.workerThreadId ?? 0) >= 1))
   assert.ok(freshOneRun.attempts.every((a) => a.requestedJitterMs === 20 && a.actualJitterMs > 0))
+  // P1-3 dynamic summary & concrete deterministic src-sha256 revision
+  assert.match(freshOneRun.buildRevision, /^veilrpc-core@\d+\.\d+\.\d+\+src-sha256:[0-9a-f]{64}$/)
+  assert.ok(
+    freshOneRun.failoverExperiment.summary.includes('3 flows x 1 run across 9 real isolated Node worker_threads'),
+    `Expected dynamic summary counts for targetRuns=1, got: ${freshOneRun.failoverExperiment.summary}`,
+  )
+  assert.ok(
+    freshOneRun.failoverExperiment.summary.includes('29 unique reads across 9 padded 4,096 B POST attempts'),
+    `Expected dynamic reads/posts for targetRuns=1, got: ${freshOneRun.failoverExperiment.summary}`,
+  )
+  assert.ok(
+    freshOneRun.failoverExperiment.summary.includes('real 20-25 ms waitForJitterMeasured timers'),
+    `Expected dynamic jitter range 20-25 ms, got: ${freshOneRun.failoverExperiment.summary}`,
+  )
 
   // Load saved 27-attempt offline-scripted receipt (Row 1: Original -> PASS)
   const savedPath = new URL('../../exports/runs/offline-scripted/hardened.json', import.meta.url)
@@ -470,6 +484,159 @@ test('B3 verifier enforces all Audit Table rows (P0-1) WITHOUT forbidden sockets
     const res = evaluateHardenedEvidence(doc)
     assert.equal(res.computedVerdict, 'FAIL')
     assert.equal(res.allSent4096ZeroSpread, false)
+  }
+})
+
+test('B3 P0-1 Extension: core verifier rejects EVERY R2 Audit Table mutation (missing keys, invalid threadId, jitter bounds, batch continuity)', () => {
+  const savedPath = new URL('../../exports/runs/offline-scripted/hardened.json', import.meta.url)
+  const base = JSON.parse(readFileSync(savedPath, 'utf8')) as HardenedEvidence
+
+  // R2 Row 1: deleting requestedJitterMs, actualJitterMs, or responseBytes individually -> FAIL (schemaValid=false)
+  for (const key of ['requestedJitterMs', 'actualJitterMs', 'responseBytes'] as const) {
+    const doc = structuredClone(base) as unknown as { attempts: Array<Record<string, unknown>> }
+    delete doc.attempts[0][key]
+    const res = evaluateHardenedEvidence(doc)
+    assert.equal(res.computedVerdict, 'FAIL', `Deleting ${key} must FAIL`)
+    assert.equal(res.schemaValid, false, `Deleting ${key} must fail schema`)
+    assert.equal(res.consistentWithClaim, false)
+  }
+
+  // Explicit responseBytes=null remains schema-valid (distinguished from missing key)
+  {
+    const doc = structuredClone(base)
+    doc.attempts[0].responseBytes = null
+    const res = evaluateHardenedEvidence(doc)
+    assert.equal(res.schemaValid, true, 'Explicit responseBytes=null must remain schema-valid')
+  }
+
+  // R2 Row 2: workerThreadId=0 -> FAIL
+  {
+    const doc = structuredClone(base)
+    doc.attempts[0].workerObservation.workerThreadId = 0
+    const res = evaluateHardenedEvidence(doc)
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.schemaValid, false)
+  }
+
+  // R2 Row 3: coverage='complete' with workerThreadId=null (or omitted) -> FAIL
+  {
+    const doc = structuredClone(base)
+    doc.attempts[0].workerObservation.workerThreadId = null
+    const res = evaluateHardenedEvidence(doc)
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+  }
+  {
+    const doc = structuredClone(base)
+    delete doc.attempts[0].workerObservation.workerThreadId
+    const res = evaluateHardenedEvidence(doc)
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+  }
+
+  // R2 Row 4: requestedJitterMs=20 with actualJitterMs=0 -> FAIL
+  {
+    const doc = structuredClone(base)
+    doc.attempts[0].requestedJitterMs = 20
+    doc.attempts[0].actualJitterMs = 0
+    const res = evaluateHardenedEvidence(doc)
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+  }
+
+  // R2 Row 5: requestedJitterMs=999 (or 5) outside 20-120ms bounds -> FAIL
+  for (const outOfRange of [999, 5]) {
+    const doc = structuredClone(base)
+    doc.attempts[0].requestedJitterMs = outOfRange
+    const res = evaluateHardenedEvidence(doc)
+    assert.equal(res.computedVerdict, 'FAIL', `requestedJitterMs=${outOfRange} must FAIL`)
+    assert.equal(res.consistentWithClaim, false)
+  }
+
+  // R2 Row 6: batchIndex=99 -> FAIL
+  {
+    const doc = structuredClone(base)
+    doc.attempts[0].batchIndex = 99
+    const res = evaluateHardenedEvidence(doc)
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+  }
+
+  // R2 Row 7: deleting first batch of wallet run 1 and adjusting POST 6->5, reads 33->31 -> FAIL
+  {
+    const doc = structuredClone(base)
+    const removed = doc.attempts.shift()!
+    doc.flows.wallet_metadata_shield.attemptPostCount -= 1
+    doc.flows.wallet_metadata_shield.uniqueBatchReads -= removed.reads
+    const res = evaluateHardenedEvidence(doc)
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+  }
+
+  // Bonus: deleting trailing batch (batchIndex=2) of wallet run 1 and adjusting totals -> FAIL
+  {
+    const doc = structuredClone(base)
+    const [removed] = doc.attempts.splice(1, 1)
+    doc.flows.wallet_metadata_shield.attemptPostCount -= 1
+    doc.flows.wallet_metadata_shield.uniqueBatchReads -= removed.reads
+    const res = evaluateHardenedEvidence(doc)
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+  }
+})
+
+test('B3 P1-3 check-release enforces concrete src-sha256 generatedFromSource and rejects mutated source/version/provenance', async () => {
+  const checkReleaseUrl = new URL('../../scripts/check-release.mjs', import.meta.url).href
+  const { verifyReleaseState } = (await import(checkReleaseUrl)) as {
+    verifyReleaseState: (opts?: {
+      ledgerOverride?: Record<string, unknown>
+      hardenedOverride?: Record<string, unknown>
+    }) => Promise<{ status: string; generatedFromSource: string }>
+  }
+
+  const passRes = await verifyReleaseState()
+  assert.equal(passRes.status, 'PASS')
+  assert.match(passRes.generatedFromSource, /^veilrpc-core@\d+\.\d+\.\d+\+src-sha256:[0-9a-f]{64}$/)
+
+  const ledgerPath = new URL('../../../web/src/data/evidence.json', import.meta.url)
+  const baseLedger = JSON.parse(readFileSync(ledgerPath, 'utf8')) as {
+    generatedFromSource: string
+    artifacts: Array<{ id: string; source: string; version: string }>
+  }
+
+  // R2 exact combined mutation: generatedFromSource=9c88c10, B3 source=live-node, version=invalid
+  {
+    const mutated = structuredClone(baseLedger)
+    mutated.generatedFromSource = '9c88c10'
+    const b3 = mutated.artifacts.find((a) => a.id === 'hardened-evidence-offline')!
+    b3.source = 'live-node'
+    b3.version = 'invalid'
+    await assert.rejects(verifyReleaseState({ ledgerOverride: mutated }), /generatedFromSource/)
+  }
+
+  // Isolated B3 source mutation
+  {
+    const mutated = structuredClone(baseLedger)
+    mutated.artifacts.find((a) => a.id === 'hardened-evidence-offline')!.source = 'live-node'
+    await assert.rejects(verifyReleaseState({ ledgerOverride: mutated }), /source mismatch/)
+  }
+
+  // Isolated B3 version mutation
+  {
+    const mutated = structuredClone(baseLedger)
+    mutated.artifacts.find((a) => a.id === 'hardened-evidence-offline')!.version = 'invalid'
+    await assert.rejects(verifyReleaseState({ ledgerOverride: mutated }), /version mismatch/)
+  }
+
+  // Mutated buildRevision in hardened.json
+  {
+    const savedPath = new URL('../../exports/runs/offline-scripted/hardened.json', import.meta.url)
+    const mutatedHardened = JSON.parse(readFileSync(savedPath, 'utf8')) as Record<string, unknown>
+    mutatedHardened.buildRevision = 'veilrpc-core@0.1.0 (post-9c88c10)'
+    await assert.rejects(
+      verifyReleaseState({ hardenedOverride: mutatedHardened }),
+      /buildRevision mismatch/,
+    )
   }
 })
 

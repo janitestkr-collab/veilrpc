@@ -251,6 +251,102 @@ test('Web B3 parseAndEvaluateHardenedJson enforces ALL 10 Audit Table rows (P0-1
   assert.equal(parseAndEvaluateHardenedJson('{bad').ok, false)
 })
 
+test('Web B3 P0-1 Extension: enforces EVERY R2 Audit Table mutation (missing keys, threadId, jitter bounds, batch continuity)', () => {
+  const raw = readFileSync(resolve(process.cwd(), 'src/data/hardenedProof.json'), 'utf8')
+
+  // R2 Row 1: deleting requestedJitterMs, actualJitterMs, or responseBytes individually -> FAIL
+  for (const key of ['requestedJitterMs', 'actualJitterMs', 'responseBytes'] as const) {
+    const doc = JSON.parse(raw) as { attempts: Array<Record<string, unknown>> }
+    delete doc.attempts[0][key]
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL', `Deleting ${key} must FAIL in web verifier`)
+    assert.equal(res.consistentWithClaim, false)
+  }
+
+  // Explicit responseBytes=null is NOT treated as missing key
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.attempts[0].responseBytes = null
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'PASS', 'Explicit responseBytes=null must be distinguished from missing key')
+  }
+
+  // R2 Row 2: workerThreadId=0 -> FAIL
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.attempts[0].workerObservation.workerThreadId = 0
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+  }
+
+  // R2 Row 3: coverage='complete' with workerThreadId=null (or omitted) -> FAIL
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.attempts[0].workerObservation.workerThreadId = null
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+  }
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    delete doc.attempts[0].workerObservation.workerThreadId
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+  }
+
+  // R2 Row 4: requestedJitterMs=20 with actualJitterMs=0 -> FAIL
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.attempts[0].requestedJitterMs = 20
+    doc.attempts[0].actualJitterMs = 0
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+  }
+
+  // R2 Row 5: requestedJitterMs=999 (or 5) outside 20-120ms bounds -> FAIL
+  for (const outOfRange of [999, 5]) {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.attempts[0].requestedJitterMs = outOfRange
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL', `requestedJitterMs=${outOfRange} must FAIL in web verifier`)
+    assert.equal(res.consistentWithClaim, false)
+  }
+
+  // R2 Row 6: batchIndex=99 -> FAIL
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.attempts[0].batchIndex = 99
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+  }
+
+  // R2 Row 7: deleting first batch of wallet run 1 and adjusting POST 6->5, reads 33->31 -> FAIL
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    const removed = doc.attempts.shift()!
+    doc.flows.wallet_metadata_shield.attemptPostCount -= 1
+    doc.flows.wallet_metadata_shield.uniqueBatchReads -= removed.reads
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+  }
+
+  // Bonus: deleting trailing batch (batchIndex=2) of wallet run 1 and adjusting totals -> FAIL
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    const [removed] = doc.attempts.splice(1, 1)
+    doc.flows.wallet_metadata_shield.attemptPostCount -= 1
+    doc.flows.wallet_metadata_shield.uniqueBatchReads -= removed.reads
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+  }
+})
+
 test('Web B1 LocalReview and B3 RoutingReportDialog render cleanly via Vite SSR', async () => {
   const { createElement } = await import('react')
   const { renderToStaticMarkup } = await import('react-dom/server')
@@ -264,9 +360,10 @@ test('Web B1 LocalReview and B3 RoutingReportDialog render cleanly via Vite SSR'
   })
 
   try {
-    const [{ LocalReview }, { RoutingReportDialog }] = await Promise.all([
+    const [{ LocalReview }, { RoutingReportDialog }, { App }] = await Promise.all([
       server.ssrLoadModule('/src/components/LocalReview.tsx'),
       server.ssrLoadModule('/src/components/RoutingReportDialog.tsx'),
+      server.ssrLoadModule('/src/App.tsx'),
     ])
     const proofRaw = readFileSync(resolve(process.cwd(), 'src/data/routingProof.json'), 'utf8')
     const proof = JSON.parse(proofRaw) as RoutingProof
@@ -285,7 +382,8 @@ test('Web B1 LocalReview and B3 RoutingReportDialog render cleanly via Vite SSR'
     assert.ok(localHtml.includes('CAKE'))
     assert.ok(localHtml.includes('exposes the 4-token bundle up front'))
 
-    const dialogHtml = renderToStaticMarkup(
+    // P1-2: RoutingReportDialog explicitly gates/distinguishes SHA checking, mismatch, and verified states
+    const checkingDialogHtml = renderToStaticMarkup(
       createElement(RoutingReportDialog, {
         open: true,
         onClose: () => {},
@@ -295,16 +393,95 @@ test('Web B1 LocalReview and B3 RoutingReportDialog render cleanly via Vite SSR'
         browserReceipts: [],
         sha256Hex: '0541805715a2e24e3ba931a9300a8fcaaa0994e2d83a414ef6f13fddac38f8f5',
         shaStatus: 'verified',
+        hardenedShaVerification: {
+          status: 'checking',
+          digest: null,
+          expected: 'f2a9db4bf0b63d754acbfbe8754a578ae6a916c30ee39bfad4b2be5d69c72f03',
+          error: null,
+        },
       }),
     )
-    assert.ok(dialogHtml.includes('Hardened Evidence'))
-    assert.ok(dialogHtml.includes('2026-12-16 Pre-Hardening Live Node Run'))
-    assert.ok(dialogHtml.includes('Body Size Only (1/3)'))
-    assert.ok(dialogHtml.includes('Request Count Included (3/3)'))
-    assert.ok(dialogHtml.includes('Export Hardened JSON'))
-    assert.ok(dialogHtml.includes('Bundled Hardened SHA-256'))
-    assert.ok(dialogHtml.includes('Bundled Local Review SHA-256'))
-    assert.ok(dialogHtml.includes('4,096 B with 0 B spread'))
+    assert.ok(checkingDialogHtml.includes('Hardened Evidence'))
+    assert.ok(checkingDialogHtml.includes('2026-12-16 Pre-Hardening Live Node Run'))
+    assert.ok(checkingDialogHtml.includes('Body Size Only (1/3)'))
+    assert.ok(checkingDialogHtml.includes('Request Count Included (3/3)'))
+    assert.ok(checkingDialogHtml.includes('Export Hardened JSON'))
+    assert.ok(checkingDialogHtml.includes('Bundled Hardened SHA-256'))
+    assert.ok(checkingDialogHtml.includes('Bundled Local Review SHA-256'))
+    assert.ok(checkingDialogHtml.includes('4,096 B with 0 B spread'))
+    assert.ok(checkingDialogHtml.includes('Internal PASS — verifying bundled SHA-256'))
+    assert.ok(!checkingDialogHtml.includes('Verified PASS'))
+    assert.match(checkingDialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Hardened JSON/)
+
+    const mismatchDialogHtml = renderToStaticMarkup(
+      createElement(RoutingReportDialog, {
+        open: true,
+        onClose: () => {},
+        proof,
+        rawProofJson: proofRaw,
+        rawHardenedJson: hardenedRaw,
+        browserReceipts: [],
+        sha256Hex: '0541805715a2e24e3ba931a9300a8fcaaa0994e2d83a414ef6f13fddac38f8f5',
+        shaStatus: 'verified',
+        hardenedShaVerification: {
+          status: 'mismatch',
+          digest: '0'.repeat(64),
+          expected: 'f2a9db4bf0b63d754acbfbe8754a578ae6a916c30ee39bfad4b2be5d69c72f03',
+          error: 'mismatch',
+        },
+      }),
+    )
+    assert.ok(mismatchDialogHtml.includes('UNVERIFIED — bundled SHA-256 MISMATCH'))
+    assert.ok(!mismatchDialogHtml.includes('Verified PASS'))
+    assert.match(mismatchDialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Hardened JSON/)
+
+    const verifiedDialogHtml = renderToStaticMarkup(
+      createElement(RoutingReportDialog, {
+        open: true,
+        onClose: () => {},
+        proof,
+        rawProofJson: proofRaw,
+        rawHardenedJson: hardenedRaw,
+        browserReceipts: [],
+        sha256Hex: '0541805715a2e24e3ba931a9300a8fcaaa0994e2d83a414ef6f13fddac38f8f5',
+        shaStatus: 'verified',
+        hardenedShaVerification: {
+          status: 'verified',
+          digest: 'f2a9db4bf0b63d754acbfbe8754a578ae6a916c30ee39bfad4b2be5d69c72f03',
+          expected: 'f2a9db4bf0b63d754acbfbe8754a578ae6a916c30ee39bfad4b2be5d69c72f03',
+          error: null,
+        },
+      }),
+    )
+    assert.ok(verifiedDialogHtml.includes('Verified PASS (offline-scripted)'))
+    assert.doesNotMatch(verifiedDialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Hardened JSON/)
+
+    // P1-2: App refuses divergent rawProofJson vs proofInput fail-closed
+    const tamperedProof = structuredClone(proof)
+    tamperedProof.flows.wallet_metadata_shield.samples[2].result!.nativeWei = '9999999999999999999'
+    const divergentHtml1 = renderToStaticMarkup(
+      createElement(App, {
+        rawProofJson: proofRaw,
+        proofInput: tamperedProof,
+      }),
+    )
+    assert.ok(
+      divergentHtml1.includes('Saved Node Proof Rejected') &&
+        divergentHtml1.includes('Conflicting proofInput and rawProofJson'),
+      'App must fail closed when rawProofJson and proofInput diverge',
+    )
+
+    const divergentHtml2 = renderToStaticMarkup(
+      createElement(App, {
+        rawProofJson: JSON.stringify(tamperedProof),
+        proofInput: proof,
+      }),
+    )
+    assert.ok(
+      divergentHtml2.includes('Saved Node Proof Rejected') &&
+        divergentHtml2.includes('Conflicting proofInput and rawProofJson'),
+      'App must fail closed when rawProofJson is tampered while proofInput is valid',
+    )
   } finally {
     await server.close()
   }

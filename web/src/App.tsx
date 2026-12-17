@@ -52,6 +52,31 @@ export interface AppProps {
   initialShaVerification?: ShaVerification
 }
 
+function jsonValuesEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== typeof b || a === null || b === null) return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      if (!jsonValuesEqual(a[i], b[i])) return false
+    }
+    return true
+  }
+  if (typeof a === 'object' && typeof b === 'object') {
+    const aObj = a as Record<string, unknown>
+    const bObj = b as Record<string, unknown>
+    const aKeys = Object.keys(aObj)
+    const bKeys = Object.keys(bObj)
+    if (aKeys.length !== bKeys.length) return false
+    for (const key of aKeys) {
+      if (!Object.prototype.hasOwnProperty.call(bObj, key)) return false
+      if (!jsonValuesEqual(aObj[key], bObj[key])) return false
+    }
+    return true
+  }
+  return false
+}
+
 function formatSingleTargetFailure(report: TargetLeakProbeReport): ProbeResult {
   if (report.status === 'error') {
     return {
@@ -120,42 +145,70 @@ export function App({
   const fullCheckSeqRef = useRef<number>(0)
   const simSeqRef = useRef<number>(0)
 
-  // Keep raw bytes and parsed object bound to the exact same source so display,
-  // SHA-256 verification, and export can never diverge even when proofInput is injected.
-  const effectiveRawProofJson = useMemo<string>(() => {
-    if (rawProofJson !== undefined) return rawProofJson
-    if (proofInput === undefined) return RAW_ROUTING_PROOF_JSON
+  // Single-source-of-truth resolution so display, validation, SHA-256 verification,
+  // and downloads can NEVER diverge. When rawProofJson is supplied alongside a conflicting
+  // proofInput, fail closed instead of displaying one while hashing/exporting the other.
+  const proofSource = useMemo<{ raw: string; value: unknown; parseError: string | null }>(() => {
+    if (rawProofJson !== undefined) {
+      let parsedRaw: unknown
+      if (rawProofJson === RAW_ROUTING_PROOF_JSON) {
+        parsedRaw = ROUTING_PROOF
+      } else {
+        try {
+          parsedRaw = JSON.parse(rawProofJson)
+        } catch {
+          return {
+            raw: rawProofJson,
+            value: null,
+            parseError: 'Raw routing proof JSON could not be parsed',
+          }
+        }
+      }
+      if (proofInput !== undefined && !jsonValuesEqual(parsedRaw, proofInput)) {
+        return {
+          raw: rawProofJson,
+          value: null,
+          parseError:
+            'Conflicting proofInput and rawProofJson supplied; refusing divergent proof sources',
+        }
+      }
+      return { raw: rawProofJson, value: parsedRaw, parseError: null }
+    }
+
+    if (proofInput === undefined) {
+      return { raw: RAW_ROUTING_PROOF_JSON, value: ROUTING_PROOF, parseError: null }
+    }
+
     try {
-      return JSON.stringify(proofInput) ?? ''
+      const serialized = JSON.stringify(proofInput)
+      if (typeof serialized !== 'string') {
+        return {
+          raw: '',
+          value: null,
+          parseError: 'Injected proofInput could not be serialized to JSON',
+        }
+      }
+      return { raw: serialized, value: JSON.parse(serialized), parseError: null }
     } catch {
-      return ''
+      return {
+        raw: '',
+        value: null,
+        parseError: 'Injected proofInput could not be serialized to JSON',
+      }
     }
   }, [proofInput, rawProofJson])
 
-  const singleParsedProof = useMemo<{ value: unknown; parseError: string | null }>(() => {
-    if (proofInput !== undefined) {
-      return { value: proofInput, parseError: null }
-    }
-    if (effectiveRawProofJson === RAW_ROUTING_PROOF_JSON) {
-      return { value: ROUTING_PROOF, parseError: null }
-    }
-    try {
-      return { value: JSON.parse(effectiveRawProofJson), parseError: null }
-    } catch {
-      return { value: null, parseError: 'Raw routing proof JSON could not be parsed' }
-    }
-  }, [proofInput, effectiveRawProofJson])
-
-  const resolvedProofInput = singleParsedProof.value
+  const effectiveRawProofJson = proofSource.raw
+  const resolvedProofInput = proofSource.value
 
   const proofValidation = useMemo<SsotValidationResult>(() => {
-    if (singleParsedProof.parseError) {
-      return { ok: false, issues: [singleParsedProof.parseError] }
+    if (proofSource.parseError) {
+      return { ok: false, issues: [proofSource.parseError] }
     }
     if (validation && !validation.ok) return validation
     if (resolvedProofInput === ROUTING_PROOF && !validation) return ROUTING_PROOF_VALIDATION
     return validateRoutingProof(resolvedProofInput)
-  }, [resolvedProofInput, singleParsedProof.parseError, validation])
+  }, [resolvedProofInput, proofSource.parseError, validation])
 
   // P1-1B: Short-circuit BEFORE deriveProofMetrics when SSOT fails validation
   const proofMetrics = useMemo(

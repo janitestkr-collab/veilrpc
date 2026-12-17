@@ -62,9 +62,17 @@ export async function runScenario(name: keyof typeof scenarios) {
       sent.push(job.gateway)
       const step = plan[gateways.indexOf(job.gateway)]
       if (step === 'timeout') {
-        // The adapter never settles, even on abort. Only the router deadline can advance.
-        signal.addEventListener('abort', () => aborted.push(job.gateway))
-        return new Promise<never>(() => {})
+        // Settle cleanly on abort to mirror isolated worker termination before rotation.
+        return new Promise<never>((_, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              aborted.push(job.gateway)
+              reject(signal.reason)
+            },
+            { once: true },
+          )
+        })
       }
       return pinnedRequest(job, {
         async setupMixTunnel(opts) {
