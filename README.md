@@ -20,7 +20,7 @@ VeilRPC strictly separates three classes of evidence and never combines offline 
 | [`core/exports/routing_proof.json`](core/exports/routing_proof.json) & [`core/exports/ROUTING_REPORT.md`](core/exports/ROUTING_REPORT.md) | **Live Node (`v24.18.0`, `2026-12-16`)** · pre-hardening | `0541805715a2e24e3ba931a9300a8fcaaa0994e2d83a414ef6f13fddac38f8f5` (`25,411 B`, byte-identical web mirror) | **9 / 9** completed live Nym runs (`87` reads across `27` HTTP `200` batches, `0` errors), `0` unexpected main-thread TCP sockets (`6` setup/baseline sockets), single-run `api.ipify.org` IP comparison (`455.23 ms` clearnet vs `7,551.42 ms` Nym, distinct HMAC-SHA256 exit IP), Node fetch guard `<0.06 ms`. |
 | [`core/exports/privacy_hardening_proof.json`](core/exports/privacy_hardening_proof.json) & [`core/exports/PRIVACY_HARDENING_REPORT.md`](core/exports/PRIVACY_HARDENING_REPORT.md) | **Offline fixtures (`2026-12-17`)** · zero live network | `c2c122c14a0b40a6d910cc127f5f001bdb7a49213836ff6f9e9107cc562beb58` (`6,802 B`) | 4,096 B UTF-8 request-body floor (0 B spread across 9 flow bodies & 4 single-method probes), deterministic 20–120 ms jitter sweep (101 samples), and 10-case ordered IPR failover matrix. |
 | [`core/exports/local_review.json`](core/exports/local_review.json) | **Offline scripted (`2026-12-17`)** · B1 falsification | `c7c7925a2c1fed317877ec190443e5ea9d39e30c46499045cdbc9251aff33f18` (`1,152 B`, byte-identical web mirror) | Fetch once (`11` reads / `2` batches) then evaluate all **12 combinations** (`4` assets × `3` thresholds: `0`, `5,000`, `10,000` bps) with **0** post-selection RPC/adapter/socket emissions, plus positive control (`1` injected read/selection) caught (`12/12` extra reads). |
-| [`core/exports/runs/offline-scripted/hardened.json`](core/exports/runs/offline-scripted/hardened.json) | **Offline scripted (`2026-12-17`)** · `VeilRPC/Hardened/1` (B3) | `e928ff9ccac0bee567075133f6c1b32a5decf1f9e931cf125102bde7686d3a5a` (`28,876 B`, byte-identical web mirror) | Per-attempt `init.body` UTF-8 byte measurements (`87` unique batch reads across `27` padded `4,096 B` POST attempts, `0 B` spread) executed across **27 isolated Node `worker_threads`** (`workerThreadId 1..27`) with real `20–120 ms` `waitForJitterMeasured` timers, structured worker IPC (`start/send/attempt/final/reply`), parent-verified exit code `0`, and offline scripted ABI responder (`0` forbidden worker sockets). **Uses an offline responder (zero live Nym WASM/network); live hardened execution & live IPR rotation remain unmeasured until explicitly approved.** |
+| [`core/exports/runs/offline-scripted/hardened.json`](core/exports/runs/offline-scripted/hardened.json) | **Offline scripted (`2026-12-17`)** · `VeilRPC/Hardened/1` (B3) | `e8c036c2fba43e104b05c37de984bda61b9de3300f44af14ada6f85cb7d1bc2f` (`28,942 B`, byte-identical web mirror) | Per-attempt `init.body` UTF-8 byte measurements (`87` unique batch reads across `27` padded `4,096 B` POST attempts, `0 B` spread) executed across **27 isolated Node `worker_threads`** (`workerThreadId 1..27`) with real `20–120 ms` `waitForJitterMeasured` timers, structured worker IPC (`start/send/attempt/final/reply`), parent-verified exit code `0`, and offline scripted ABI responder (`0` forbidden worker sockets). **Uses an offline responder (zero live Nym WASM/network); live hardened execution & live IPR rotation remain unmeasured until explicitly approved.** |
 
 *SHA-256 digests confirm local file integrity and parity between `core/exports/` and `web/src/data/`. They are not cryptographic signatures and do not independently prove live network execution.*
 
@@ -105,13 +105,13 @@ try {
 git clone https://github.com/janitestkr-collab/veilrpc.git
 cd veilrpc
 
-# 1. Verify core library, B1/B2/B3 suites (58/58 tests) & release evidence lock
+# 1. Verify core library, B1/B2/B3 suites (63/63 tests) & release evidence lock
 cd core && npm ci && npm test && npm run check:release
 
 # 2. Run offline drop-in SDK consumer demo (imports only public 'veilrpc-core' exports)
 npm run demo:consumer
 
-# 3. Verify web studio (14/14 tests), build, and launch local dev server
+# 3. Verify web studio (17/17 tests), build, and launch local dev server
 cd ../web && npm ci && npm test && npm run build && npm run dev
 # Open http://127.0.0.1:5174
 ```
@@ -130,8 +130,8 @@ npm run audit:hardened    # Writes a fresh offline worker receipt to a unique co
 
 ## Verification & Quality Gates
 
-- **Core Suite (`core/`):** `npx tsc --noEmit` exit `0` · `npm run build` clean · `npm test` → **58 / 58 passing** (39 baseline + 19 B1/B2/B3 tests) · `node scripts/check-release.mjs` → **PASS**.
-- **Web Suite (`web/`):** `npx tsc --noEmit` exit `0` · `npm test` → **14 / 14 passing** (11 baseline + 3 B1/B3 tests) · `vite build` (`base: './'`) clean (`42` modules).
+- **Core Suite (`core/`):** `npx tsc --noEmit` exit `0` · `npm run build` clean · `npm test` → **63 / 63 passing** (39 baseline + 24 B1/B2/B3 tests) · `node scripts/check-release.mjs` → **PASS**.
+- **Web Suite (`web/`):** `npx tsc --noEmit` exit `0` · `npm test` → **17 / 17 passing** (11 baseline + 6 B1/B3 tests) · `vite build` (`base: './'`) clean (`42` modules).
 - **UI Craft (`Hallmark sloplint`):** `0` FAIL, `0` REFLEX, `0` WARN across both default and `--genre modern-minimal --scope app` modes.
 - **Live Chrome 3-Tier E2E (`web/scripts/e2e-3tier.mjs`):** `ALL_3_TIERS_PASS: true` across `1440×900`, `390×844`, and `360×800` with `0` console/page/HTTP errors and verified CDP downloads.
 

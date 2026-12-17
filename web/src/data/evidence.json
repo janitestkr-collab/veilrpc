@@ -2,19 +2,19 @@
   "schema": "VeilRPC/EvidenceLedger/1",
   "repository": "veilrpc",
   "parentBaseCommit": "9c88c10",
-  "generatedFromSource": "veilrpc-core@0.1.0+src-sha256:0a55ea56d6bb9af7a759af0a85cd675a3e187b60029c4b2ebd475f35ca20670b",
+  "generatedFromSource": "veilrpc-core@0.1.0+src-sha256:0956626b5e5cac2df5981fd6d1fde751428a1417d8b04fc6240b214401153384",
   "updatedAt": "2026-12-17",
   "integrityNote": "SHA-256 digests check local file integrity and parity between core/exports and web/src/data. They are not cryptographic signatures and do not independently prove live network execution.",
   "testSuites": {
     "core": {
-      "passed": 61,
-      "total": 61,
+      "passed": 63,
+      "total": 63,
       "skipped": 0,
       "command": "cd core && npm test"
     },
     "web": {
-      "passed": 15,
-      "total": 15,
+      "passed": 17,
+      "total": 17,
       "skipped": 0,
       "command": "cd web && npm test"
     }
@@ -79,8 +79,8 @@
       "version": "VeilRPC/Hardened/1",
       "source": "offline-scripted",
       "parentSha256": "0541805715a2e24e3ba931a9300a8fcaaa0994e2d83a414ef6f13fddac38f8f5",
-      "bytes": 28937,
-      "sha256": "f2a9db4bf0b63d754acbfbe8754a578ae6a916c30ee39bfad4b2be5d69c72f03",
+      "bytes": 28942,
+      "sha256": "e8c036c2fba43e104b05c37de984bda61b9de3300f44af14ada6f85cb7d1bc2f",
       "command": "cd core && npm run audit:hardened",
       "runDate": "2026-12-17",
       "allowedClaim": "Offline-scripted per-attempt UTF-8 body-byte and real isolated Node worker_thread IPC instrumentation across 3 flows x 3 runs (87 unique reads, 27 padded POSTs, real 20-120 ms waitForJitterMeasured timers, 0 forbidden worker sockets, parent-verified exit code 0). Uses an offline scripted ABI responder; live Nym hardened execution remains unmeasured."

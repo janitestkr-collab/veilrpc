@@ -15,7 +15,7 @@ export const EXPECTED_COMPANION_HARDENING_SHA256 =
 export const EXPECTED_BUNDLED_LOCAL_REVIEW_SHA256 =
   'c7c7925a2c1fed317877ec190443e5ea9d39e30c46499045cdbc9251aff33f18' as const
 export const EXPECTED_BUNDLED_HARDENED_SHA256 =
-  'f2a9db4bf0b63d754acbfbe8754a578ae6a916c30ee39bfad4b2be5d69c72f03' as const
+  'e8c036c2fba43e104b05c37de984bda61b9de3300f44af14ada6f85cb7d1bc2f' as const
 
 export type HardenedSource = 'live-node' | 'offline-scripted'
 export type HardenedVerdict = 'PASS' | 'FAIL' | 'UNKNOWN'
@@ -468,6 +468,7 @@ export function parseAndEvaluateHardenedJson(
   const observedRunIndicesByFlow = new Map<string, Set<number>>()
   const observedBatchesByFlowRun = new Map<string, Set<number>>()
   const failedRunsByFlow = new Map<string, Set<number>>()
+  const seenCompleteWorkerThreadIds = new Map<number, number>()
 
   for (let idx = 0; idx < doc.attempts.length; idx++) {
     const a = doc.attempts[idx]
@@ -738,6 +739,27 @@ export function parseAndEvaluateHardenedJson(
       failReasons.push(
         `Attempt #${idx + 1} claims coverage="complete" without valid workerThreadId >= 1 (got ${String(obs.workerThreadId)})`,
       )
+    }
+    if (obs.coverage === 'complete' && isPosInt(obs.workerThreadId)) {
+      const firstIdx = seenCompleteWorkerThreadIds.get(obs.workerThreadId)
+      if (firstIdx !== undefined) {
+        failReasons.push(
+          `Attempt #${idx + 1} reuses duplicate workerThreadId=${obs.workerThreadId} already recorded on Attempt #${firstIdx}`,
+        )
+      } else {
+        seenCompleteWorkerThreadIds.set(obs.workerThreadId, idx + 1)
+      }
+    }
+    if (a.sent === true && a.httpStatus === 200 && a.rpcOk === true && obs.coverage === 'complete') {
+      if (a.responseBytes === 0) {
+        failReasons.push(
+          `Attempt #${idx + 1} recorded responseBytes=0 on a successful HTTP 200 JSON-RPC response`,
+        )
+      } else if (a.responseBytes === null) {
+        unknownReasons.push(
+          `Attempt #${idx + 1} missing responseBytes measurement (null) on a successful HTTP 200 JSON-RPC response`,
+        )
+      }
     }
   }
 

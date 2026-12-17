@@ -263,12 +263,13 @@ test('Web B3 P0-1 Extension: enforces EVERY R2 Audit Table mutation (missing key
     assert.equal(res.consistentWithClaim, false)
   }
 
-  // Explicit responseBytes=null is NOT treated as missing key
+  // Explicit responseBytes=null is NOT treated as missing key (FAIL); on successful HTTP 200 complete attempt it yields UNKNOWN
   {
     const doc = JSON.parse(raw) as HardenedEvidenceDoc
     doc.attempts[0].responseBytes = null
     const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
-    assert.equal(res.computedVerdict, 'PASS', 'Explicit responseBytes=null must be distinguished from missing key')
+    assert.equal(res.computedVerdict, 'UNKNOWN', 'Explicit responseBytes=null on successful attempt must yield UNKNOWN, not FAIL or PASS')
+    assert.equal(res.consistentWithClaim, false)
   }
 
   // R2 Row 2: workerThreadId=0 -> FAIL
@@ -347,6 +348,90 @@ test('Web B3 P0-1 Extension: enforces EVERY R2 Audit Table mutation (missing key
   }
 })
 
+test('Web B3 R3-Fix: rejects duplicate workerThreadId (1 pair duplicate & all-1) under complete coverage', () => {
+  const raw = readFileSync(resolve(process.cwd(), 'src/data/hardenedProof.json'), 'utf8')
+
+  // 1 pair duplicate (26 unique IDs across 27 attempts) -> FAIL
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.attempts[0].workerObservation.workerThreadId =
+      doc.attempts[1].workerObservation.workerThreadId
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.ok, true)
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+    assert.ok(
+      res.issues.some((r) => r.includes('duplicate workerThreadId')),
+      `Expected duplicate workerThreadId issue, got: ${res.issues.join('; ')}`,
+    )
+  }
+
+  // All-1 duplicates (1 unique ID across 27 attempts) -> FAIL
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    for (const a of doc.attempts) {
+      a.workerObservation.workerThreadId = 1
+    }
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.ok, true)
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+    assert.ok(
+      res.issues.some((r) => r.includes('duplicate workerThreadId')),
+      `Expected duplicate workerThreadId issue, got: ${res.issues.join('; ')}`,
+    )
+  }
+})
+
+test('Web B3 R3-Fix: validates successful HTTP 200 responseBytes (0 -> FAIL, null -> UNKNOWN, failed attempt null preserved)', () => {
+  const raw = readFileSync(resolve(process.cwd(), 'src/data/hardenedProof.json'), 'utf8')
+
+  // responseBytes=0 on successful HTTP 200 complete attempt -> FAIL
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.attempts[0].responseBytes = 0
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.ok, true)
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+    assert.ok(
+      res.issues.some((r) => r.includes('responseBytes=0')),
+      `Expected responseBytes=0 issue, got: ${res.issues.join('; ')}`,
+    )
+  }
+
+  // responseBytes=null on successful HTTP 200 complete attempt -> UNKNOWN
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.attempts[0].responseBytes = null
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.ok, true)
+    assert.equal(res.computedVerdict, 'UNKNOWN')
+    assert.equal(res.consistentWithClaim, false)
+    assert.ok(
+      res.issues.some((r) => r.includes('missing responseBytes')),
+      `Expected missing responseBytes issue, got: ${res.issues.join('; ')}`,
+    )
+  }
+
+  // Failed/unreadable attempt with responseBytes=null preserves null cleanly
+  {
+    const doc = JSON.parse(raw) as HardenedEvidenceDoc
+    doc.attempts[0].httpStatus = 502
+    doc.attempts[0].rpcOk = false
+    doc.attempts[0].failureStage = 'http'
+    doc.attempts[0].responseBytes = null
+    const res = parseAndEvaluateHardenedJson(JSON.stringify(doc))
+    assert.equal(res.ok, true)
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(
+      res.issues.some((r) => r.includes('responseBytes')),
+      false,
+      `Failed attempt with responseBytes=null must not emit missing-responseBytes issue: ${res.issues.join('; ')}`,
+    )
+  }
+})
+
 test('Web B1 LocalReview and B3 RoutingReportDialog render cleanly via Vite SSR', async () => {
   const { createElement } = await import('react')
   const { renderToStaticMarkup } = await import('react-dom/server')
@@ -396,7 +481,7 @@ test('Web B1 LocalReview and B3 RoutingReportDialog render cleanly via Vite SSR'
         hardenedShaVerification: {
           status: 'checking',
           digest: null,
-          expected: 'f2a9db4bf0b63d754acbfbe8754a578ae6a916c30ee39bfad4b2be5d69c72f03',
+          expected: 'e8c036c2fba43e104b05c37de984bda61b9de3300f44af14ada6f85cb7d1bc2f',
           error: null,
         },
       }),
@@ -426,7 +511,7 @@ test('Web B1 LocalReview and B3 RoutingReportDialog render cleanly via Vite SSR'
         hardenedShaVerification: {
           status: 'mismatch',
           digest: '0'.repeat(64),
-          expected: 'f2a9db4bf0b63d754acbfbe8754a578ae6a916c30ee39bfad4b2be5d69c72f03',
+          expected: 'e8c036c2fba43e104b05c37de984bda61b9de3300f44af14ada6f85cb7d1bc2f',
           error: 'mismatch',
         },
       }),
@@ -447,8 +532,8 @@ test('Web B1 LocalReview and B3 RoutingReportDialog render cleanly via Vite SSR'
         shaStatus: 'verified',
         hardenedShaVerification: {
           status: 'verified',
-          digest: 'f2a9db4bf0b63d754acbfbe8754a578ae6a916c30ee39bfad4b2be5d69c72f03',
-          expected: 'f2a9db4bf0b63d754acbfbe8754a578ae6a916c30ee39bfad4b2be5d69c72f03',
+          digest: 'e8c036c2fba43e104b05c37de984bda61b9de3300f44af14ada6f85cb7d1bc2f',
+          expected: 'e8c036c2fba43e104b05c37de984bda61b9de3300f44af14ada6f85cb7d1bc2f',
           error: null,
         },
       }),

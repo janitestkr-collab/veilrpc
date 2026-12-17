@@ -498,6 +498,7 @@ export function evaluateHardenedEvidence(
   const observedRunIndicesByFlow = new Map<string, Set<number>>()
   const observedBatchesByFlowRun = new Map<string, Set<number>>()
   const failedRunsByFlow = new Map<string, Set<number>>()
+  const seenCompleteWorkerThreadIds = new Map<number, number>()
 
   for (const [idx, attempt] of doc.attempts.entries()) {
     const batchKey = `${attempt.flow}:${attempt.runIndex}:${attempt.batchIndex}`
@@ -696,6 +697,37 @@ export function evaluateHardenedEvidence(
       failReasons.push(
         `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) claims coverage="complete" without valid workerThreadId >= 1 (got ${String(obs.workerThreadId)})`,
       )
+    }
+    if (
+      obs.coverage === 'complete' &&
+      typeof obs.workerThreadId === 'number' &&
+      Number.isSafeInteger(obs.workerThreadId) &&
+      obs.workerThreadId >= 1
+    ) {
+      const firstIdx = seenCompleteWorkerThreadIds.get(obs.workerThreadId)
+      if (firstIdx !== undefined) {
+        failReasons.push(
+          `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) reuses duplicate workerThreadId=${obs.workerThreadId} already recorded on Attempt #${firstIdx}`,
+        )
+      } else {
+        seenCompleteWorkerThreadIds.set(obs.workerThreadId, idx + 1)
+      }
+    }
+    if (
+      attempt.sent === true &&
+      attempt.httpStatus === 200 &&
+      attempt.rpcOk === true &&
+      obs.coverage === 'complete'
+    ) {
+      if (attempt.responseBytes === 0) {
+        failReasons.push(
+          `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) recorded responseBytes=0 on a successful HTTP 200 JSON-RPC response`,
+        )
+      } else if (attempt.responseBytes === null) {
+        unknownReasons.push(
+          `Attempt #${idx + 1} (${batchKey}#${attempt.attemptIndex}) missing responseBytes measurement (null) on a successful HTTP 200 JSON-RPC response`,
+        )
+      }
     }
   }
 

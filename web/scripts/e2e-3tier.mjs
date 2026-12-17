@@ -12,7 +12,7 @@ const PREVIEW_PORT = 4174
 const CDP_PORT = 9226
 const BASE_URL = `http://127.0.0.1:${PREVIEW_PORT}/`
 const EXPECTED_SSOT_SHA256 = '0541805715a2e24e3ba931a9300a8fcaaa0994e2d83a414ef6f13fddac38f8f5'
-const EXPECTED_HARDENED_SHA256 = 'f2a9db4bf0b63d754acbfbe8754a578ae6a916c30ee39bfad4b2be5d69c72f03'
+const EXPECTED_HARDENED_SHA256 = 'e8c036c2fba43e104b05c37de984bda61b9de3300f44af14ada6f85cb7d1bc2f'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -413,7 +413,7 @@ async function main() {
     const hardenedFilePath = resolve(DOWNLOAD_DIR, 'hardened.json')
     const hardenedBytes = await waitForFile(hardenedFilePath)
     const hardenedSha256 = createHash('sha256').update(hardenedBytes).digest('hex')
-    assert.equal(hardenedBytes.length, 28937, `Exported hardened.json byte length mismatch: ${hardenedBytes.length}`)
+    assert.equal(hardenedBytes.length, 28942, `Exported hardened.json byte length mismatch: ${hardenedBytes.length}`)
     assert.equal(hardenedSha256, EXPECTED_HARDENED_SHA256, `Exported hardened.json SHA-256 mismatch: ${hardenedSha256}`)
 
     // Close dialog via Close button

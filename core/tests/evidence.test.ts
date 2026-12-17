@@ -501,12 +501,15 @@ test('B3 P0-1 Extension: core verifier rejects EVERY R2 Audit Table mutation (mi
     assert.equal(res.consistentWithClaim, false)
   }
 
-  // Explicit responseBytes=null remains schema-valid (distinguished from missing key)
+  // Explicit responseBytes=null remains schema-valid (distinguished from missing key -> FAIL),
+  // but produces UNKNOWN on a successful HTTP 200 complete attempt
   {
     const doc = structuredClone(base)
     doc.attempts[0].responseBytes = null
     const res = evaluateHardenedEvidence(doc)
     assert.equal(res.schemaValid, true, 'Explicit responseBytes=null must remain schema-valid')
+    assert.equal(res.computedVerdict, 'UNKNOWN')
+    assert.equal(res.consistentWithClaim, false)
   }
 
   // R2 Row 2: workerThreadId=0 -> FAIL
@@ -585,12 +588,101 @@ test('B3 P0-1 Extension: core verifier rejects EVERY R2 Audit Table mutation (mi
   }
 })
 
+test('B3 R3-Fix: core verifier rejects duplicate workerThreadId (1 pair duplicate & all-1) under complete coverage', () => {
+  const savedPath = new URL('../../exports/runs/offline-scripted/hardened.json', import.meta.url)
+  const base = JSON.parse(readFileSync(savedPath, 'utf8')) as HardenedEvidence
+
+  // 1 pair duplicate (26 unique IDs across 27 attempts) -> FAIL
+  {
+    const doc = structuredClone(base)
+    doc.attempts[0].workerObservation.workerThreadId =
+      doc.attempts[1].workerObservation.workerThreadId
+    const res = evaluateHardenedEvidence(doc)
+    assert.equal(res.schemaValid, true)
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+    assert.ok(
+      res.failReasons.some((r) => r.includes('duplicate workerThreadId')),
+      `Expected duplicate workerThreadId failReason, got: ${res.failReasons.join('; ')}`,
+    )
+  }
+
+  // All-1 duplicates (1 unique ID across 27 attempts) -> FAIL
+  {
+    const doc = structuredClone(base)
+    for (const a of doc.attempts) {
+      a.workerObservation.workerThreadId = 1
+    }
+    const res = evaluateHardenedEvidence(doc)
+    assert.equal(res.schemaValid, true)
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+    assert.ok(
+      res.failReasons.some((r) => r.includes('duplicate workerThreadId')),
+      `Expected duplicate workerThreadId failReason, got: ${res.failReasons.join('; ')}`,
+    )
+  }
+})
+
+test('B3 R3-Fix: core verifier validates successful HTTP 200 responseBytes (0 -> FAIL, null -> UNKNOWN, failed attempt null preserved)', () => {
+  const savedPath = new URL('../../exports/runs/offline-scripted/hardened.json', import.meta.url)
+  const base = JSON.parse(readFileSync(savedPath, 'utf8')) as HardenedEvidence
+
+  // responseBytes=0 on successful HTTP 200 complete attempt -> FAIL
+  {
+    const doc = structuredClone(base)
+    doc.attempts[0].responseBytes = 0
+    const res = evaluateHardenedEvidence(doc)
+    assert.equal(res.schemaValid, true)
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(res.consistentWithClaim, false)
+    assert.ok(
+      res.failReasons.some((r) => r.includes('responseBytes=0')),
+      `Expected responseBytes=0 failReason, got: ${res.failReasons.join('; ')}`,
+    )
+  }
+
+  // responseBytes=null on successful HTTP 200 complete attempt -> UNKNOWN
+  {
+    const doc = structuredClone(base)
+    doc.attempts[0].responseBytes = null
+    const res = evaluateHardenedEvidence(doc)
+    assert.equal(res.schemaValid, true)
+    assert.equal(res.computedVerdict, 'UNKNOWN')
+    assert.equal(res.consistentWithClaim, false)
+    assert.equal(res.failReasons.length, 0)
+    assert.ok(
+      res.unknownReasons.some((r) => r.includes('missing responseBytes')),
+      `Expected missing responseBytes unknownReason, got: ${res.unknownReasons.join('; ')}`,
+    )
+  }
+
+  // Failed/unreadable attempt with responseBytes=null preserves null cleanly (no spurious missing-responseBytes unknownReason)
+  {
+    const doc = structuredClone(base)
+    doc.attempts[0].httpStatus = 502
+    doc.attempts[0].rpcOk = false
+    doc.attempts[0].failureStage = 'http'
+    doc.attempts[0].responseBytes = null
+    const res = evaluateHardenedEvidence(doc)
+    assert.equal(res.schemaValid, true)
+    assert.equal(res.computedVerdict, 'FAIL')
+    assert.equal(
+      res.unknownReasons.some((r) => r.includes('responseBytes')),
+      false,
+      `Failed attempt with responseBytes=null must not emit missing-responseBytes unknownReason: ${res.unknownReasons.join('; ')}`,
+    )
+  }
+})
+
 test('B3 P1-3 check-release enforces concrete src-sha256 generatedFromSource and rejects mutated source/version/provenance', async () => {
   const checkReleaseUrl = new URL('../../scripts/check-release.mjs', import.meta.url).href
   const { verifyReleaseState } = (await import(checkReleaseUrl)) as {
     verifyReleaseState: (opts?: {
       ledgerOverride?: Record<string, unknown>
       hardenedOverride?: Record<string, unknown>
+      readmeOverride?: string
+      hardeningReportOverride?: string
     }) => Promise<{ status: string; generatedFromSource: string }>
   }
 
@@ -636,6 +728,40 @@ test('B3 P1-3 check-release enforces concrete src-sha256 generatedFromSource and
     await assert.rejects(
       verifyReleaseState({ hardenedOverride: mutatedHardened }),
       /buildRevision mismatch/,
+    )
+  }
+
+  // Stale SHA or wrong byte size in README.md or PRIVACY_HARDENING_REPORT.md -> rejected
+  const { PINNED_HARDENED_SHA256 } = (await import(checkReleaseUrl)) as {
+    PINNED_HARDENED_SHA256: string
+  }
+  {
+    const readme = readFileSync(new URL('../../../README.md', import.meta.url), 'utf8')
+    const staleReadme = readme.replace(
+      PINNED_HARDENED_SHA256,
+      'e928ff9ccac0bee567075133f6c1b32a5decf1f9e931cf125102bde7686d3a5a',
+    )
+    await assert.rejects(verifyReleaseState({ readmeOverride: staleReadme }), /README\.md/)
+    const wrongBytesReadme = readme.replace('28,942 B', '28,876 B')
+    await assert.rejects(verifyReleaseState({ readmeOverride: wrongBytesReadme }), /README\.md/)
+  }
+  {
+    const report = readFileSync(
+      new URL('../../exports/PRIVACY_HARDENING_REPORT.md', import.meta.url),
+      'utf8',
+    )
+    const staleReport = report.replace(
+      PINNED_HARDENED_SHA256,
+      'f2a9db4bf0b63d754acbfbe8754a578ae6a916c30ee39bfad4b2be5d69c72f03',
+    )
+    await assert.rejects(
+      verifyReleaseState({ hardeningReportOverride: staleReport }),
+      /PRIVACY_HARDENING_REPORT\.md/,
+    )
+    const wrongBytesReport = report.replace('28,942 B', '28,876 B')
+    await assert.rejects(
+      verifyReleaseState({ hardeningReportOverride: wrongBytesReport }),
+      /PRIVACY_HARDENING_REPORT\.md/,
     )
   }
 })

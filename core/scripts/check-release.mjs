@@ -14,9 +14,13 @@ export const PINNED_HARDENING_SHA256 =
 export const PINNED_LOCAL_REVIEW_SHA256 =
   'c7c7925a2c1fed317877ec190443e5ea9d39e30c46499045cdbc9251aff33f18'
 export const PINNED_HARDENED_SHA256 =
-  'f2a9db4bf0b63d754acbfbe8754a578ae6a916c30ee39bfad4b2be5d69c72f03'
+  'e8c036c2fba43e104b05c37de984bda61b9de3300f44af14ada6f85cb7d1bc2f'
 export const PINNED_GENERATED_FROM_SOURCE =
-  'veilrpc-core@0.1.0+src-sha256:0a55ea56d6bb9af7a759af0a85cd675a3e187b60029c4b2ebd475f35ca20670b'
+  'veilrpc-core@0.1.0+src-sha256:0956626b5e5cac2df5981fd6d1fde751428a1417d8b04fc6240b214401153384'
+export const STALE_HARDENED_SHA256S = [
+  'e928ff9ccac0bee567075133f6c1b32a5decf1f9e931cf125102bde7686d3a5a',
+  'f2a9db4bf0b63d754acbfbe8754a578ae6a916c30ee39bfad4b2be5d69c72f03',
+]
 
 // Independently pinned digests for BOTH immutable 2026-12-16 baseline files AND current release artifacts.
 export const PINNED_RELEASE_FILES = {
@@ -45,11 +49,11 @@ export const PINNED_RELEASE_FILES = {
     sha256: PINNED_LOCAL_REVIEW_SHA256,
   },
   'core/exports/runs/offline-scripted/hardened.json': {
-    bytes: 28937,
+    bytes: 28942,
     sha256: PINNED_HARDENED_SHA256,
   },
   'web/src/data/hardenedProof.json': {
-    bytes: 28937,
+    bytes: 28942,
     sha256: PINNED_HARDENED_SHA256,
   },
 }
@@ -338,6 +342,11 @@ export async function verifyReleaseState(options = {}) {
     hardenedDoc.attempts.every((a) => (a.workerObservation?.workerThreadId ?? 0) >= 1),
     'Every attempt in hardened.json must record a real isolated workerThreadId >= 1',
   )
+  assert.equal(
+    new Set(hardenedDoc.attempts.map((a) => a.workerObservation?.workerThreadId)).size,
+    hardenedDoc.attempts.length,
+    'Every attempt in hardened.json must record a strictly unique isolated workerThreadId',
+  )
   assert.ok(
     hardenedDoc.attempts.every((a) => a.requestedJitterMs === 0 || a.actualJitterMs > 0),
     'Every non-zero requestedJitterMs in hardened.json must have real measured actualJitterMs > 0',
@@ -350,11 +359,85 @@ export async function verifyReleaseState(options = {}) {
   assert.ok(webAttemptsSrc.includes(PINNED_LOCAL_REVIEW_SHA256), 'web attempts.ts missing pinned localReview SHA')
   assert.ok(webAttemptsSrc.includes(PINNED_HARDENED_SHA256), 'web attempts.ts missing pinned hardened SHA')
 
+  // 6. Verify README.md and core/exports/PRIVACY_HARDENING_REPORT.md match exact current hardened.json SHA-256, byte length, and test counts with zero stale SHAs
+  const hardenedBytesExpected =
+    PINNED_RELEASE_FILES['core/exports/runs/offline-scripted/hardened.json'].bytes
+  const formattedHardenedBytes = `${hardenedBytesExpected.toLocaleString('en-US')} B`
+  const allowedDocShas = new Set(Object.values(PINNED_RELEASE_FILES).map((f) => f.sha256))
+  const staleShas = STALE_HARDENED_SHA256S.filter((sha) => sha !== PINNED_HARDENED_SHA256)
+
+  const docChecks = [
+    {
+      label: 'README.md',
+      content: options.readmeOverride ?? readFileSync(resolve(repoRoot, 'README.md'), 'utf8'),
+    },
+    {
+      label: 'core/exports/PRIVACY_HARDENING_REPORT.md',
+      content:
+        options.hardeningReportOverride ??
+        readFileSync(resolve(repoRoot, 'core/exports/PRIVACY_HARDENING_REPORT.md'), 'utf8'),
+    },
+  ]
+
+  for (const { label, content } of docChecks) {
+    for (const stale of staleShas) {
+      assert.ok(
+        !content.includes(stale),
+        `${label} contains stale hardened.json SHA-256 (${stale}); expected ${PINNED_HARDENED_SHA256}`,
+      )
+    }
+    const allShasInDoc = content.match(/\b[0-9a-f]{64}\b/gi) ?? []
+    for (const foundSha of allShasInDoc) {
+      assert.ok(
+        allowedDocShas.has(foundSha.toLowerCase()),
+        `${label} contains unpinned/stale 64-hex SHA-256 (${foundSha}); only pinned release digests are permitted`,
+      )
+    }
+    assert.ok(
+      content.includes(PINNED_HARDENED_SHA256),
+      `${label} missing current hardened.json SHA-256 (${PINNED_HARDENED_SHA256})`,
+    )
+    const hardenedLines = content
+      .split(/\r?\n/)
+      .filter((line) => line.includes('runs/offline-scripted/hardened.json'))
+    assert.ok(
+      hardenedLines.length > 0,
+      `${label} missing reference to runs/offline-scripted/hardened.json`,
+    )
+    assert.ok(
+      hardenedLines.some(
+        (line) =>
+          line.includes(PINNED_HARDENED_SHA256) &&
+          (line.includes(formattedHardenedBytes) || line.includes(`${hardenedBytesExpected} B`)),
+      ),
+      `${label} runs/offline-scripted/hardened.json entry must state exact SHA-256 (${PINNED_HARDENED_SHA256}) and byte length (${formattedHardenedBytes})`,
+    )
+  }
+
+  const readmeText = docChecks[0].content
+  const coreTotal = ledger.testSuites?.core?.total
+  const webTotal = ledger.testSuites?.web?.total
+  assert.ok(
+    Number.isInteger(coreTotal) && coreTotal > 0 && Number.isInteger(webTotal) && webTotal > 0,
+    'evidence.json testSuites.core.total and testSuites.web.total must be positive integers',
+  )
+  assert.ok(
+    readmeText.includes(`${coreTotal}/${coreTotal} tests`) &&
+      readmeText.includes(`**${coreTotal} / ${coreTotal} passing**`),
+    `README.md core test counts out of sync with evidence.json (${coreTotal}/${coreTotal})`,
+  )
+  assert.ok(
+    readmeText.includes(`${webTotal}/${webTotal} tests`) &&
+      readmeText.includes(`**${webTotal} / ${webTotal} passing**`),
+    `README.md web test counts out of sync with evidence.json (${webTotal}/${webTotal})`,
+  )
+
   return {
     status: 'PASS',
     generatedFromSource: computedSourceRevision,
     pinnedFilesVerified: Object.keys(PINNED_RELEASE_FILES).length,
     artifactsVerified: checked.length,
+    docsVerified: docChecks.length,
     hardenedSemanticVerdict: hardenedEval.computedVerdict,
     checked,
   }
