@@ -3,6 +3,8 @@ import { BanIcon, RoutingConstellationIcon } from './components/Icons'
 import { MixnetTopology } from './components/MixnetTopology'
 import { PrivateInspector } from './components/PrivateInspector'
 import { RoutingReportDialog } from './components/RoutingReportDialog'
+import { LeakLab, QuickConnect } from './components/Workbench'
+import './workbench.css'
 import {
   ALL_EGRESS_APIS,
   applySingleTargetProbeToMatrix,
@@ -170,6 +172,7 @@ export function App({
   )
   const [lastTargetReport, setLastTargetReport] = useState<TargetLeakProbeReport | null>(null)
   const [simulating, setSimulating] = useState<boolean>(false)
+  const [view, setView] = useState('RPC Leak Lab')
 
   const guardRef = useRef<BrowserGuardHandle | null>(null)
   const probeSeqRef = useRef<number>(0)
@@ -657,21 +660,11 @@ export function App({
             <span className="brand-name">VeilRPC</span>
           </div>
 
-          <nav className="flow-tabs" aria-label="BNB Chain private flows">
-            {FLOW_TABS.map((tab) => {
-              const active = activeFlow === tab.key
-              return (
-                <button
-                  key={tab.key}
-                  type="button"
-                  className={active ? 'flow-tab flow-tab-active' : 'flow-tab'}
-                  aria-pressed={active}
-                  onClick={() => setActiveFlow(tab.key)}
-                >
-                  {tab.label}
-                </button>
-              )
-            })}
+          <nav className="flow-tabs bench-nav" aria-label="Privacy workbench">
+            {['RPC Leak Lab', 'Quick Connect', 'Proof'].map(name => (
+              <button key={name} className={view === name ? 'flow-tab flow-tab-active' : 'flow-tab'}
+                aria-pressed={view === name} onClick={() => setView(name)}>{name}</button>
+            ))}
           </nav>
 
           <div className="topbar-actions">
@@ -682,20 +675,31 @@ export function App({
             >
               Routing Report
             </button>
-            <button
-              type="button"
-              className="btn-primary"
-              onClick={() => void handleSimulateLeak()}
-              disabled={simulating}
-            >
-              <span>{simulating ? 'Simulating' : 'Simulate Leak'}</span>
-            </button>
           </div>
         </div>
       </header>
 
       <main className="studio-main">
-        <div className="studio-container">
+        <div className="studio-container bench" hidden={view !== 'RPC Leak Lab'}>
+          <LeakLab />
+        </div>
+        <div className="studio-container bench" hidden={view !== 'Quick Connect'}>
+          <QuickConnect active={view === 'Quick Connect'} />
+        </div>
+        <div className="studio-container" hidden={view !== 'Proof'}>
+          <div className="proof-tools">
+            <span className="bench-kicker">Pinned Measured Proof · 2026-12-16</span>
+            <nav className="flow-tabs" aria-label="BNB Chain private flows">
+              {FLOW_TABS.map(tab => (
+                <button key={tab.key} type="button" aria-pressed={activeFlow === tab.key}
+                  className={activeFlow === tab.key ? 'flow-tab flow-tab-active' : 'flow-tab'}
+                  onClick={() => setActiveFlow(tab.key)}>{tab.label}</button>
+              ))}
+            </nav>
+            <button type="button" className="btn-primary" onClick={() => void handleSimulateLeak()} disabled={simulating}>
+              <span>{simulating ? 'Simulating' : 'Simulate Leak'}</span>
+            </button>
+          </div>
           {/* Compact Hero Header & Inline Tabular Metric Strip */}
           <section className="hero-header" aria-label="Live mainnet proof overview">
             <h1 className="hero-title">Zero-Leak BNB Chain RPC over Nym Mixnet</h1>
@@ -851,7 +855,7 @@ export function App({
         </div>
       </main>
 
-      <footer className="studio-footer">
+      <footer className="studio-footer" hidden={view !== 'Proof'}>
         <div className="studio-footer-inner">
           <p className="studio-footer-copy">
             2026-12-16 live Nym mainnet capture ({footerShaStatusCopy}) + live browser egress guard.

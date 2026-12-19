@@ -1,6 +1,26 @@
 # VeilRPC
 
-**Nym Mixnet RPC Privacy Shield, Read-Only Drop-In SDK & Verifiable Routing Auditor for BNB Smart Chain (`56`) and opBNB (`204`).**
+**BNB Chain Privacy Workbench · Read-only Nym SDK and routing auditor for BNB Smart Chain (`56`) and opBNB (`204`).**
+
+## Try the workbench locally
+
+Run `cd web`, `npm ci` and `npm run dev`, then open the local URL printed by Vite. The hosted studio may still show the earlier release.
+
+### RPC Leak Lab · Interactive Policy Simulation
+
+Start with **MetaMask Portfolio Batch**, **DEX Quote + Approval**, **Signed Tx Broadcast** or **Agent Multi-Contract Poll**. These are illustrative requests. Edit a preset or paste a redacted [JSON-RPC 2.0](https://www.jsonrpc.org/specification) request or nonempty batch. The editor analyzes text in memory and never sends it to the proxy. Keep secrets and real signed payloads out of the editor. Inspect fields to see method counts and explicit 20-byte address paths in positional or named parameters. Encoded arguments and signed bytes are opaque.
+
+Compare the direct baseline with a simulated policy. The heuristic adds up to 100 points. IP correlation contributes 25, batch linkage 0/10/20 depending on batch size and address diversity, timing 10/15 for unique/repeated methods, possible fallback 15, headers 10 and visible content 5/10/15 for basic requests, addresses or signing and transaction methods. Each switch removes its modeled exposure except jitter, which retains 5 points. Content remains visible. Transport conditions are assumptions, and the score is neither a probability nor a measurement. Download `veilrpc.policy.json` to share the five settings. This simulation file contains no request data and does not configure the SDK, wallet or proxy.
+
+### Quick Connect · Live Local Proxy Probe
+
+Start your own trusted HTTP JSON-RPC proxy on this device. Choose BSC Mainnet (56) or Testnet (97) and its port. Copy the URL or setup for [MetaMask](https://support.metamask.com/configure/networks/how-to-add-a-custom-network-rpc/)/Rabby, [Foundry cast](https://getfoundry.sh/reference/cast/chain-id/), viem, [ethers v6](https://docs.ethers.org/v6/api/providers/jsonrpc/) or Node fetch. The included SDK runs without a proxy server and does not provide a testnet transport. Use the SDK example below for direct read-only integration with Nym.
+
+**Test Local VeilRPC Proxy** sends only `eth_chainId` followed by `eth_blockNumber` on a chain match to `http://127.0.0.1:<port>`. It refuses redirects, omits credentials and times out after 30 seconds. The proxy may forward reads upstream. If unavailable, check the port, browser local network permissions and the proxy’s allowed origins for this page. A matching response establishes connectivity and reported chain ID only. Check proxy routing and wallet fallback settings separately.
+
+### Proof · Pinned Measured Proof
+
+Open **Proof** for the saved mainnet capture, its browser guard and the offline comparisons. **Routing Report** retains separate digest checks on the bundled receipts. Neither workbench tool updates those receipts.
 
 Standard JSON-RPC wallet lookups, DeFi quotes, and contract safety checks leak your IP address alongside your on-chain addresses—and, whenever a wallet issues follow-up RPC queries per selection, your post-fetch asset choices—to RPC providers. **VeilRPC** routes read-only BNB Chain and opBNB JSON-RPC traffic through the Nym 5-hop Sphinx mixnet (`@nymproject/mix-fetch` + `viem` batch transport), lets wallets fetch once and inspect 4 assets strictly offline with 0 extra network emissions, provides a drop-in read-only EIP-1193/`viem` SDK (`createVeilReader`), and pairs per-attempt body-byte & isolated worker socket instrumentation with an interactive browser verification studio.
 
