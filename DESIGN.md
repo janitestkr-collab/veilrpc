@@ -1,102 +1,69 @@
-# Design: VeilRPC Privacy Studio (Apple Pro × Linear Daylight Studio)
+# Design: VeilRPC Privacy Studio (Dark Obsidian-Slate Telemetry)
 
-The locked design system for the VeilRPC interactive web studio (`web/`) built for the BNB Privacy Hackathon — Nym Track. Anchored 1:1 to the approved Stage 2.5 daylight mockups (`design-mockups/stage25-veilrpc-s1-hero.jpg` and `design-mockups/stage25-veilrpc-s2-report.jpg`): calm `#f5f5f7` studio canvas (`>= 75%` open breathing room), crisp `#ffffff` floating hairline surfaces (`1px solid #e0e0e0`), `#1d1d1f` ink hierarchy, single `#0066cc` Action Blue primary CTA, and strictly semantic emerald (shielded) / crimson (blocked) signals. Zero dark cyberpunk themes, zero neon gradients, zero glassmorphism.
+The design system for the VeilRPC interactive web studio (`web/`) built for the BNB Privacy Hackathon — Nym Track. Anchored to a calm dark obsidian-slate telemetry aesthetic: `#0a0f14` canvas, elevated `#111821` cards with crisp `1px solid #1f2b38` hairlines, high-contrast `#f1f5f9` / `#94a3b8` ink hierarchy, single `#10b981` emerald primary accent (`#34d399` ink highlight), and muted rose `#f43f5e` reserved strictly for the severed direct-clearnet bypass path and error/block signals.
 
 ## System
 
-- **Genre**: `modern-minimal` (App Screen: Light Daylight Network Privacy Studio)
+- **Genre**: `modern-minimal` (App Screen: Dark Obsidian-Slate Network Privacy Studio)
+- **Brand Mark**: Minimalist 3-node interconnected routing constellation SVG (`RoutingConstellationIcon`) representing multi-hop Sphinx mixnet routing, with zero shield or padlock clichés and zero neon glow/blur.
 - **Layout Architecture**:
-  1. **Floating Top Studio Bar**: Edge-aligned `#ffffff` bar with hairline bottom rule (`#e5e5ea`), centered `1380px` track containing the `VeilRPC` geometric shield wordmark, segmented 3-flow switcher (`Wallet Shield`, `DeFi Quote`, `Contract Agent`), quiet `Routing Report` dialog trigger, and single `#0066cc` Action Blue primary CTA (`Simulate Clearnet Leak`).
-  2. **Attack-First Interactive Topology Stage (Left / Center)**:
-     - Live 60fps SVG 5-Hop Sphinx Mixnet topology (`Browser Wallet / viem` -> `Fail-Closed Leak Guard` -> `Nym 5-Hop Sphinx Mixnet [Entry, Mix 1, Mix 2, Mix 3, Exit Gateway]` -> `BNB Smart Chain / opBNB RPC`) with live crimson bypass deflection branch (`Clearnet Bypass Blocked`).
-     - Privacy Delta comparison pill strip directly below topology showing anonymized HMAC-SHA256 source IP fingerprints (`Clearnet IP Exposed` vs `Nym Exit IP Shielded`).
-     - Compact studio utility strip with `Run Live Browser Mixnet Probe` (executes live 4-API browser egress blocking verification + live Web Crypto SHA-256 SSOT verification + honest browser mixnet capability report).
-  3. **BNB Chain Private Inspector Card (Right Floating Surface, `360px`)**:
-     - Header with copyable real on-chain address chip for the selected flow.
-     - Real decoded BNB Smart Chain / opBNB data from `core/exports/routing_proof.json` with run selector (`Run 1 / 2 / 3`) and token/contract breakdown.
-     - Live Fail-Closed Leak Guard status strip.
-     - Interactive custom bypass-host & EVM address tester (tests `fetch`, `XHR`, `sendBeacon`, and `EventSource` against custom or preset RPC hosts with instant `<1 ms` receipts and `Reset` control).
-     - Quiet collapsed native `<details>` (`Clearnet Exceptions & Scope`) containing honest Nym bootstrap caveats and SHA-256 SSOT status.
-  4. **Verifiable Routing Report Native `<dialog>`**:
-     - Native modal `<dialog>` (`showModal()`, `closedby="any"` + click-outside fallback, `overscroll-behavior: contain` on dialog and backdrop).
-     - Top emerald summary badge (`3/3 Flows Shielded`, `0 Leaks`) plus three KPI badges (`Clearnet ≠ Exit IP`, `<0.1 ms Leak Block`, `BSC + opBNB`).
-     - Apple Keynote horizontal latency bars comparing real `api.ipify.org` clearnet (`455 ms`) vs Nym mixnet (`7,551 ms`) alongside all three BNB Chain flows (`n=3`, `p50` and `p95=max` with honest direct-RPC-blocked explanation).
-     - Bypass Prevention Proof section showing `fetch`, `XHR`, `sendBeacon`, and `EventSource` verification plus live Node & browser blocked receipts.
-     - 1-click downloads (`Export ROUTING_REPORT.md` and `Export JSON Proof`) plus collapsed `<details>` (`Clearnet Bootstrap Exceptions & Verification Hashes`).
-- **Theme**: `custom` (vibe: "Apple Pro daylight gallery meets Linear precision network inspector")
-- **Posture**: `restrained`
+  1. **Slim Underline Studio Topbar**: Full-width `#0c1219` bar with `1px solid #1f2b38` bottom hairline, centered `1220px` track containing the `VeilRPC` constellation wordmark, underline 3-flow switcher (`Wallet Shield`, `DeFi Quote`, `Contract Agent`), secondary `Routing Report` dialog trigger, and single `#10b981` emerald CTA (`Simulate Leak`).
+  2. **Compact Hero Header & Inline Tabular Metric Strip**:
+     - Headline: `Zero-Leak BNB Chain RPC over Nym Mixnet`.
+     - Inline tabular metric strip derived directly from the verified proof bundle: `9 / 9 Live Mainnet Runs | 87 RPC Calls | 0 Unexpected Sockets | 0.056 ms Leak Block`.
+  3. **Full-Width 5-Hop Sphinx Mixnet Topology**:
+     - Active-tab accurate live `p50` caption (`8.41s` Wallet Shield, `3.94s` DeFi Quote, `3.99s` Contract Agent) strictly labeled with `2026-12-16 live capture` provenance (never merged with offline `4,096 B` hardening proofs).
+     - 7 circular emerald-ringed nodes (`Client App -> Entry Gateway -> Mix L1 -> Mix L2 -> Mix L3 -> Exit / IPR -> BSC 56 RPC` / `BSC + opBNB RPC`) with 60fps GPU-composited Sphinx packet traversal.
+     - Severed dashed muted-rose bypass path (`Direct Clearnet RPC — Blocked in 0.056 ms`) with interactive rose deflection pulse on leak simulation.
+  4. **Balanced 2-Column Telemetry Strip**:
+     - Left: Live flow latency comparison bars (`Wallet Shield 8.41s p50`, `DeFi Quote 3.94s p50`, `Contract Agent 3.99s p50`) and `Clearnet vs Nym IP` (`Distinct Exit` with anonymized HMAC-SHA256 fingerprints).
+     - Right: `Browser Egress Guard` card with `Run Guard Check` 8-probe matrix trigger and live per-API status rows (`fetch`, `XHR`, `sendBeacon`, `EventSource`).
+  5. **Below-the-Fold On-Chain Workbench & Offline Asset Review**:
+     - 2-column `#111821` workbench combining the `BNB Chain Private Inspector` (copyable address chip, `Run 1 / 2 / 3` selector, real decoded on-chain data, custom bypass-host & `0x` format tester, collapsed `Clearnet Exceptions & Scope`) with the B1 `Offline Asset Review` 4-token panel (`Saved Snapshot` vs `Synthetic Approval Case`, `0` post-fetch RPCs) and offline hardening summary.
+  6. **Whisper-Quiet Provenance Footer & Native `<dialog>` Routing Report**:
+     - Quiet bottom provenance footer clarifying live `2026-12-16` capture + live browser guard vs offline hardening proofs.
+     - Native modal `<dialog>` (`showModal()`, `closedby="any"` + click-outside fallback) with latency bars, bypass proof, finite-sample flow distinguishability toggle (`1/3` vs `3/3`), `hardened.json` upload verifier, and verified Markdown/JSON exports.
 
 ## Tokens
 
-`web/src/styles.css` (`@layer tokens`) is the single source of truth. No raw color or `font-family` literals are permitted past the `:root` block.
+`web/src/styles.css` (`@layer tokens`) is the single source of tokens. No raw color or `font-family` literals are permitted past the `:root` block.
 
 ```css
 :root {
-  color-scheme: light;
+  color-scheme: dark;
 
-  /* Daylight Studio Surfaces */
-  --bg-canvas: #f5f5f7;
-  --surface-card: #fcfcfd;
-  --surface-track: #f0f1f5;
-  --surface-subtle: #f8f9fb;
-  --surface-hover: #eceef3;
-  --surface-dark: #1d1d1f;
-  --surface-dark-hover: #2f2f33;
+  --bg-canvas: #0a0f14;
+  --surface-topbar: #0c1219;
+  --surface-card: #111821;
+  --surface-subtle: #0e141c;
+  --surface-track: #17212d;
+  --surface-hover: #1b2736;
 
-  /* Structural Hairlines */
-  --hairline: #e0e0e0;
-  --hairline-soft: #ebebef;
-  --hairline-strong: #c8c8ce;
-  --hairline-dashed: #c7c7cc;
+  --hairline: #1f2b38;
+  --hairline-soft: #182330;
+  --hairline-strong: #2d3e52;
 
-  /* Ink Hierarchy (WCAG >= 4.5:1) */
-  --ink-primary: #1d1d1f;
-  --ink-secondary: #3a3a3c;
-  --ink-muted: #58585d;
-  --ink-subtle: #66666b;
-  --ink-inverse: #f8fafe;
+  --ink-primary: #f1f5f9;
+  --ink-secondary: #cbd5e1;
+  --ink-muted: #94a3b8;
+  --ink-subtle: #8b9cb2;
+  --ink-on-accent: #051610;
 
-  /* Single Primary Signature Accent: Action Blue */
-  --accent: #0066cc;
-  --accent-hover: #0055b3;
-  --accent-soft: #edf4fc;
-  --accent-border: #99c2f0;
-  --accent-bar-tail: #93c5fd;
+  --accent: #10b981;
+  --accent-hover: #059669;
+  --accent-ink: #34d399;
+  --accent-soft: #0c241d;
+  --accent-border: #175442;
 
-  /* Semantic Security States */
-  --emerald: #137333;
-  --emerald-stroke: #1e8e3e;
-  --emerald-soft: #eaf6ee;
-  --emerald-border: #a8dab5;
-
-  --crimson: #c5221f;
-  --crimson-stroke: #d93025;
-  --crimson-soft: #fceceb;
-  --crimson-border: #f2b8b5;
-
-  /* BNB Chain Brand Mark Accent (Icon only) */
-  --bnb-gold: #f0b90b;
-
-  /* Neutral Chart Bar */
-  --bar-clearnet: #d2d2d7;
-  --bar-track: #f2f2f7;
-
-  /* Typography */
-  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', sans-serif;
-  --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', sans-serif;
-  --font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', Menlo, Consolas, monospace;
-
-  /* Radii */
-  --radius-xs: 6px;
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --radius-pill: 999px;
+  --rose: #f43f5e;
+  --rose-ink: #fb7185;
+  --rose-soft: #261219;
+  --rose-border: #5c2132;
 }
 ```
 
 ## Controls, Accessibility & Motion
 
-- **Focus & Keyboard**: Instant `2px solid var(--accent)` `:focus-visible` outline (`outline-offset: 2px`) on all interactive controls. Full keyboard navigation across flow pills, inspector controls, and native modal `<dialog>`.
-- **Motion**: GPU-composited 60fps packet routing along the 5-hop Sphinx path and instant crimson deflection feedback on leak simulation (`transform` and `opacity` only; never `transition: all`, never animating `width`, `height`, `top`, or `left`). Complete static halt under `@media (prefers-reduced-motion: reduce)`.
+- **Focus & Keyboard**: Instant `2px solid var(--accent)` `:focus-visible` outline (`outline-offset: 2px`) on all interactive controls. Full keyboard navigation across flow tabs, inspector controls, and native modal `<dialog>`.
+- **Motion**: GPU-composited 60fps packet routing along the 5-hop Sphinx path and instant rose deflection feedback on leak simulation (`transform` and `opacity` only; never `transition: all`, never animating `width`, `height`, `top`, or `left`). Complete static halt under `@media (prefers-reduced-motion: reduce)`.
 - **Responsive**: `overflow-x: clip` on `html`, `body`, and root shell. Clean zero-overflow layouts verified at `1440x900`, `390x844`, and `360x800`.

@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ActivityIcon, BanIcon, ChevronRightIcon, ShieldCheckIcon } from './components/Icons'
+import { BanIcon, RoutingConstellationIcon } from './components/Icons'
 import { MixnetTopology } from './components/MixnetTopology'
 import { PrivateInspector } from './components/PrivateInspector'
 import { RoutingReportDialog } from './components/RoutingReportDialog'
 import {
+  ALL_EGRESS_APIS,
   applySingleTargetProbeToMatrix,
   createInitialMatrixStatus,
   DEFAULT_PROBE_TARGETS,
   installBrowserLeakGuard,
+  type AggregatedGuardStatus,
   type BrowserGuardHandle,
   type BrowserLeakReceipt,
   type MatrixProbeStatus,
@@ -18,6 +20,9 @@ import {
   deriveProofMetrics,
   EXPECTED_SSOT_SHA256,
   formatDecisionMs,
+  formatSeconds,
+  resolveBrowserGuardDisplay,
+  shortHex,
   validateRoutingProof,
   type FlowKey,
   type RoutingProof,
@@ -96,6 +101,24 @@ function formatSingleTargetFailure(report: TargetLeakProbeReport): ProbeResult {
   }
 }
 
+function formatGuardRowStatus(status: AggregatedGuardStatus): {
+  label: string
+  tone: 'ok' | 'partial' | 'warn' | 'idle'
+} {
+  switch (status) {
+    case 'verified':
+      return { label: 'Blocked', tone: 'ok' }
+    case 'partial':
+      return { label: 'Blocked (1 host)', tone: 'partial' }
+    case 'error':
+      return { label: 'Error', tone: 'warn' }
+    case 'unsupported':
+      return { label: 'Unsupported', tone: 'warn' }
+    default:
+      return { label: 'Armed', tone: 'idle' }
+  }
+}
+
 export function App({
   proofInput,
   rawProofJson,
@@ -145,9 +168,8 @@ export function App({
   const fullCheckSeqRef = useRef<number>(0)
   const simSeqRef = useRef<number>(0)
 
-  // Single-source-of-truth resolution so display, validation, SHA-256 verification,
-  // and downloads can NEVER diverge. When rawProofJson is supplied alongside a conflicting
-  // proofInput, fail closed instead of displaying one while hashing/exporting the other.
+  // Single-source resolution so display, validation, SHA-256 verification,
+  // and downloads can NEVER diverge.
   const proofSource = useMemo<{ raw: string; value: unknown; parseError: string | null }>(() => {
     if (rawProofJson !== undefined) {
       let parsedRaw: unknown
@@ -210,7 +232,7 @@ export function App({
     return validateRoutingProof(resolvedProofInput)
   }, [resolvedProofInput, proofSource.parseError, validation])
 
-  // P1-1B: Short-circuit BEFORE deriveProofMetrics when SSOT fails validation
+  // Short-circuit before deriveProofMetrics when proof bundle fails validation
   const proofMetrics = useMemo(
     () => (proofValidation.ok ? deriveProofMetrics(resolvedProofInput as RoutingProof) : null),
     [resolvedProofInput, proofValidation.ok],
@@ -249,7 +271,7 @@ export function App({
             status: 'mismatch',
             digest,
             expected: EXPECTED_SSOT_SHA256,
-            error: 'Computed SHA-256 differs from expected SSOT digest',
+            error: 'Computed SHA-256 differs from expected Proof Bundle digest',
           })
         }
       })
@@ -409,7 +431,6 @@ export function App({
     const seq = ++probeSeqRef.current
     fullCheckSeqRef.current = seq
     setProbeBusy(true)
-    // Always clear any prior passing or single-target result before executing a fresh check
     setProbeResult(null)
     setLastTargetReport(null)
     setMatrixStatus(createInitialMatrixStatus(DEFAULT_PROBE_TARGETS.length))
@@ -435,7 +456,7 @@ export function App({
                 status: 'mismatch',
                 digest: liveSha,
                 expected: EXPECTED_SSOT_SHA256,
-                error: 'Computed SHA-256 differs from expected SSOT digest',
+                error: 'Computed SHA-256 differs from expected Proof Bundle digest',
               }
       } catch (err: unknown) {
         if (probeSeqRef.current !== seq) return
@@ -454,16 +475,16 @@ export function App({
         matrix.maxDecisionMs !== null ? ` (max ${formatDecisionMs(matrix.maxDecisionMs, 3)})` : ''
       const shaLabel =
         nextSha.status === 'verified'
-          ? 'SSOT SHA-256 verified'
+          ? 'Proof Bundle SHA-256 verified'
           : nextSha.status === 'mismatch'
-            ? 'SSOT SHA-256 MISMATCH'
-            : 'SSOT SHA-256 computation error'
-      const ssotOk = proofValidation.ok && Boolean(proofMetrics?.isCompletePass)
+            ? 'Proof Bundle SHA-256 MISMATCH'
+            : 'Proof Bundle SHA-256 computation error'
+      const bundleOk = proofValidation.ok && Boolean(proofMetrics?.isCompletePass)
 
-      if (matrix.overall === 'verified' && nextSha.status === 'verified' && ssotOk) {
+      if (matrix.overall === 'verified' && nextSha.status === 'verified' && bundleOk) {
         setProbeResult({
           tone: 'ok',
-          summary: `Browser guard & SSOT check verified: ${matrix.blockedCalls}/${matrix.totalChecks} calls blocked across ${matrix.targets.length} RPC hosts${maxLabel}, ${shaLabel}, ${wasmReady ? 'WASM/WS APIs present' : 'WASM/WS unavailable'} (no live browser Nym tunnel; on-chain data from saved Node audit).`,
+          summary: `Browser guard & proof bundle verified: ${matrix.blockedCalls}/${matrix.totalChecks} calls blocked across ${matrix.targets.length} RPC hosts${maxLabel}, ${shaLabel}, ${wasmReady ? 'WASM/WS APIs present' : 'WASM/WS unavailable'}.`,
         })
       } else if (matrix.overall === 'error') {
         setProbeResult({
@@ -483,14 +504,14 @@ export function App({
       } else {
         setProbeResult({
           tone: 'warn',
-          summary: `Blocked ${matrix.blockedCalls}/${matrix.totalChecks} browser egress calls${maxLabel}, but ${!ssotOk ? 'saved Node SSOT proof is incomplete or invalid' : shaLabel}.`,
+          summary: `Blocked ${matrix.blockedCalls}/${matrix.totalChecks} browser egress calls${maxLabel}, but ${!bundleOk ? 'saved Node proof bundle is incomplete or invalid' : shaLabel}.`,
         })
       }
     } catch (err: unknown) {
       if (probeSeqRef.current !== seq) return
       setProbeResult({
         tone: 'warn',
-        summary: `Browser guard & SSOT check failed: ${err instanceof Error ? err.message : 'unexpected error'}.`,
+        summary: `Browser guard & proof bundle check failed: ${err instanceof Error ? err.message : 'unexpected error'}.`,
       })
     } finally {
       if (fullCheckSeqRef.current === seq) {
@@ -499,38 +520,41 @@ export function App({
     }
   }, [probeBusy, proofMetrics, proofValidation.ok, effectiveRawProofJson])
 
-  // Fail-closed fallback when SSOT fails core-parity structural validation
+  // Fail-closed fallback when proof bundle fails core-parity structural validation
   if (!proofValidation.ok || !proofMetrics) {
     return (
       <div className="app-shell">
         <header className="studio-topbar">
           <div className="topbar-inner">
             <div className="brand-lockup">
-              <ShieldCheckIcon className="brand-icon" />
+              <RoutingConstellationIcon className="brand-icon" />
               <span className="brand-name">VeilRPC</span>
             </div>
           </div>
         </header>
         <main className="studio-main">
-          <section
-            className="invalid-ssot-card"
-            role="alert"
-            aria-label="Invalid saved Node SSOT proof"
-          >
-            <div className="inspector-status-banner inspector-status-banner-warn">
-              <BanIcon className="status-icon" />
-              <span>Fail-closed: saved Node SSOT proof failed structural validation.</span>
-            </div>
-            <h1 className="invalid-ssot-title">Saved Node Proof Rejected</h1>
-            <p className="invalid-ssot-copy">
-              Topology metrics, inspector rendering, and verified report exports are halted because the loaded routing proof does not satisfy core audit schema invariants.
-            </p>
-            <ul className="invalid-ssot-list">
-              {proofValidation.issues.map((issue, idx) => (
-                <li key={`${idx}-${issue}`}>{issue}</li>
-              ))}
-            </ul>
-          </section>
+          <div className="studio-container">
+            <section
+              className="invalid-ssot-card"
+              role="alert"
+              aria-label="Invalid saved Node proof bundle"
+            >
+              <div className="inspector-status-banner inspector-status-banner-warn">
+                <BanIcon className="status-icon" />
+                <span>Fail-closed: saved Node proof bundle failed structural validation.</span>
+              </div>
+              <h1 className="invalid-ssot-title">Saved Node Proof Rejected</h1>
+              <p className="invalid-ssot-copy">
+                Topology metrics, inspector rendering, and verified report exports are halted
+                because the loaded routing proof does not satisfy core audit schema invariants.
+              </p>
+              <ul className="invalid-ssot-list">
+                {proofValidation.issues.map((issue, idx) => (
+                  <li key={`${idx}-${issue}`}>{issue}</li>
+                ))}
+              </ul>
+            </section>
+          </div>
         </main>
       </div>
     )
@@ -539,26 +563,63 @@ export function App({
   const validProof = resolvedProofInput as RoutingProof
   const lastReceipt = browserReceipts[0] ?? null
   const totalBlockedCount = validProof.receipts.length + totalSessionBlocks
+  const guardDisplay = resolveBrowserGuardDisplay(matrixStatus, lastTargetReport)
 
-  const hintText =
-    shaVerification.status === 'checking'
-      ? 'Verifying saved Node SSOT SHA-256 digest in browser...'
-      : shaVerification.status === 'mismatch'
-        ? 'Saved Node SSOT SHA-256 mismatch detected in browser. Verified status is disabled.'
-        : shaVerification.status === 'error'
-          ? 'Browser SHA-256 verification could not run in this environment.'
-          : `Inspecting saved Node audit run (${validProof.timestamp.slice(0, 10)}, ${validProof.verdict}). Run the local browser guard & SHA-256 file check.`
+  const integrityVerified =
+    proofValidation.ok &&
+    validProof.verdict === 'PASS' &&
+    proofMetrics.isCompletePass &&
+    shaVerification.status === 'verified'
+
+  const maxFlowP50Ms = Math.max(
+    validProof.flows.wallet_metadata_shield.p50Ms ?? 0,
+    validProof.flows.defi_quote_simulation.p50Ms ?? 0,
+    validProof.flows.contract_safety_agent.p50Ms ?? 0,
+    1,
+  )
+
+  const latencyRows: ReadonlyArray<{ key: FlowKey; label: string; p50Ms: number | null }> = [
+    {
+      key: 'wallet_metadata_shield',
+      label: 'Wallet Shield',
+      p50Ms: validProof.flows.wallet_metadata_shield.p50Ms,
+    },
+    {
+      key: 'defi_quote_simulation',
+      label: 'DeFi Quote',
+      p50Ms: validProof.flows.defi_quote_simulation.p50Ms,
+    },
+    {
+      key: 'contract_safety_agent',
+      label: 'Contract Agent',
+      p50Ms: validProof.flows.contract_safety_agent.p50Ms,
+    },
+  ]
+
+  const clearnetHash = validProof.ip ? shortHex(validProof.ip.direct, 8, 5) : 'unrecorded'
+  const nymHash = validProof.ip ? shortHex(validProof.ip.viaNym, 8, 5) : 'unrecorded'
+
+  const ipStatusLabel =
+    shaVerification.status === 'mismatch'
+      ? 'Digest Mismatch'
+      : shaVerification.status === 'error'
+        ? 'Hash Error'
+        : shaVerification.status === 'checking'
+          ? 'Verifying'
+          : integrityVerified && proofMetrics.ipDifferent
+            ? 'Distinct Exit'
+            : 'Unverified'
 
   return (
     <div className="app-shell">
       <header className="studio-topbar">
         <div className="topbar-inner">
           <div className="brand-lockup">
-            <ShieldCheckIcon className="brand-icon" />
+            <RoutingConstellationIcon className="brand-icon" />
             <span className="brand-name">VeilRPC</span>
           </div>
 
-          <nav className="flow-segmented" aria-label="BNB Chain private flows">
+          <nav className="flow-tabs" aria-label="BNB Chain private flows">
             {FLOW_TABS.map((tab) => {
               const active = activeFlow === tab.key
               return (
@@ -578,7 +639,7 @@ export function App({
           <div className="topbar-actions">
             <button
               type="button"
-              className="report-trigger"
+              className="btn-secondary report-trigger"
               onClick={() => setReportOpen(true)}
             >
               Routing Report
@@ -589,8 +650,7 @@ export function App({
               onClick={() => void handleSimulateLeak()}
               disabled={simulating}
             >
-              <span>Simulate Clearnet Leak</span>
-              <ChevronRightIcon className="cta-chevron" />
+              <span>{simulating ? 'Simulating' : 'Simulate Leak'}</span>
             </button>
           </div>
         </div>
@@ -598,14 +658,37 @@ export function App({
 
       <main className="studio-main">
         <div className="studio-container">
-          <section className="stage-column" aria-label="Conceptual mixnet routing topology">
-            <div className="hero-heading-group">
-              <h1 className="hero-title">Private BNB Chain RPC over Nym Mixnet</h1>
-              <p className="hero-subtitle">
-                Inspect saved Node audit snapshots from Nym mixnet runs alongside this browser&apos;s fail-closed clearnet leak guard.
-              </p>
+          {/* Compact Hero Header & Inline Tabular Metric Strip */}
+          <section className="hero-header" aria-label="Live mainnet proof overview">
+            <h1 className="hero-title">Zero-Leak BNB Chain RPC over Nym Mixnet</h1>
+            <div className="metric-strip tabular" aria-label="Verified live run metrics">
+              <div className="metric-strip-item">
+                <strong className="metric-strip-value">
+                  {proofMetrics.completedRuns} / {proofMetrics.totalTargetRuns}
+                </strong>
+                <span className="metric-strip-label">Live Mainnet Runs</span>
+              </div>
+              <div className="metric-strip-item">
+                <strong className="metric-strip-value">{proofMetrics.totalRpcCalls}</strong>
+                <span className="metric-strip-label">RPC Calls</span>
+              </div>
+              <div className="metric-strip-item">
+                <strong className="metric-strip-value">
+                  {proofMetrics.unexpectedSockets.length}
+                </strong>
+                <span className="metric-strip-label">Unexpected Sockets</span>
+              </div>
+              <div className="metric-strip-item">
+                <strong className="metric-strip-value">
+                  {formatDecisionMs(proofMetrics.maxNodeDecisionMs, 3)}
+                </strong>
+                <span className="metric-strip-label">Leak Block</span>
+              </div>
             </div>
+          </section>
 
+          {/* Full-Width 5-Hop Sphinx Mixnet Topology */}
+          <section className="topology-section" aria-label="5-hop Nym Sphinx mixnet routing topology">
             <MixnetTopology
               proof={validProof}
               activeFlow={activeFlow}
@@ -615,27 +698,102 @@ export function App({
               ssotValid={proofValidation.ok}
               shaStatus={shaVerification.status}
             />
+          </section>
 
-            <div className="probe-bar">
-              <button
-                type="button"
-                className="btn-secondary probe-btn"
-                onClick={() => void handleRunBrowserGuardCheck()}
-                disabled={probeBusy}
-              >
-                <ActivityIcon className="btn-icon" />
-                <span>{probeBusy ? 'Running Guard Check' : 'Run Browser Guard & SSOT Check'}</span>
-              </button>
-              {probeResult ? (
+          {/* Balanced 2-Column Lower Telemetry Strip */}
+          <section className="telemetry-grid" aria-label="Flow latencies and live browser egress guard">
+            <div className="telemetry-card">
+              <div className="latency-rows">
+                {latencyRows.map((row) => {
+                  const active = activeFlow === row.key
+                  const ratio =
+                    row.p50Ms && row.p50Ms > 0
+                      ? Math.min(1, Math.max(0.06, row.p50Ms / maxFlowP50Ms))
+                      : 0
+                  return (
+                    <button
+                      key={row.key}
+                      type="button"
+                      className={active ? 'latency-row latency-row-active' : 'latency-row'}
+                      onClick={() => setActiveFlow(row.key)}
+                      aria-pressed={active}
+                    >
+                      <div className="latency-row-head">
+                        <span className="latency-row-name">{row.label}</span>
+                        <span className="latency-row-stat tabular">
+                          {row.p50Ms !== null ? `${formatSeconds(row.p50Ms, 2)} p50` : 'No run'}
+                        </span>
+                      </div>
+                      <div className="latency-bar-track" aria-hidden="true">
+                        <div
+                          className="latency-bar-fill"
+                          style={{ transform: `scaleX(${ratio})` }}
+                        />
+                      </div>
+                    </button>
+                  )
+                })}
+
+                <div className="ip-delta-row">
+                  <div className="latency-row-head">
+                    <span className="latency-row-name">Clearnet vs Nym IP</span>
+                    <span
+                      className={
+                        integrityVerified && proofMetrics.ipDifferent
+                          ? 'ip-status-ok'
+                          : shaVerification.status === 'checking'
+                            ? 'ip-status-muted'
+                            : 'ip-status-warn'
+                      }
+                    >
+                      {ipStatusLabel}
+                    </span>
+                  </div>
+                  <div className="ip-hash-line tabular">
+                    <code>{clearnetHash}</code>
+                    <span className="ip-hash-sep">vs</span>
+                    <code>{nymHash}</code>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="telemetry-card guard-card">
+              <div className="guard-card-head">
+                <h2 className="guard-card-title">Browser Egress Guard</h2>
+                <button
+                  type="button"
+                  className="btn-secondary guard-probe-btn"
+                  onClick={() => void handleRunBrowserGuardCheck()}
+                  disabled={probeBusy}
+                >
+                  <span>{probeBusy ? 'Running Guard Check' : 'Run Guard Check'}</span>
+                </button>
+              </div>
+
+              <ul className="guard-probe-list" aria-label="Browser egress API guard states">
+                {ALL_EGRESS_APIS.map((api) => {
+                  const st = formatGuardRowStatus(guardDisplay.apiStates[api])
+                  return (
+                    <li key={api} className="guard-probe-row">
+                      <code className="guard-api-name">{api}</code>
+                      <span className={`guard-api-status guard-api-status-${st.tone}`}>
+                        {st.label}
+                      </span>
+                    </li>
+                  )
+                })}
+              </ul>
+
+              {probeResult && (
                 <p className={`probe-status probe-status-${probeResult.tone}`} role="status">
                   {probeResult.summary}
                 </p>
-              ) : (
-                <p className="probe-hint">{hintText}</p>
               )}
             </div>
           </section>
 
+          {/* Full On-Chain Proof Workbench, Offline 4-Asset Review & Custom Bypass Tester */}
           <PrivateInspector
             proof={validProof}
             activeFlow={activeFlow}
@@ -643,6 +801,7 @@ export function App({
             onSelectRun={setSelectedRun}
             onTestBypassHost={handleTestBypassHost}
             onResetCustom={handleResetCustom}
+            onOpenReport={() => setReportOpen(true)}
             sha256Hex={shaVerification.digest}
             shaStatus={shaVerification.status}
             ssotValid={proofValidation.ok}
@@ -651,6 +810,15 @@ export function App({
           />
         </div>
       </main>
+
+      <footer className="studio-footer">
+        <div className="studio-footer-inner">
+          <p className="studio-footer-copy">
+            2026-12-16 live Nym mainnet capture (SHA-256 verified) + live browser egress guard. No
+            live browser Nym tunnel; B1/B2/B3 hardening proofs verified offline.
+          </p>
+        </div>
+      </footer>
 
       <RoutingReportDialog
         open={reportOpen}

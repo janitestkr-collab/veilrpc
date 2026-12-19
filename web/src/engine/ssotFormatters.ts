@@ -157,6 +157,9 @@ export interface FlowDerivedStat {
 export interface DerivedProofMetrics {
   totalFlows: number
   completedFlows: number
+  completedRuns: number
+  totalTargetRuns: number
+  totalRpcCalls: number
   flowStats: Record<FlowKey, FlowDerivedStat>
   unexpectedSockets: RoutingProof['sockets']
   setupDirectorySockets: string[]
@@ -904,6 +907,8 @@ export function getObservedNetworksForFlow(
 export function deriveProofMetrics(proof: RoutingProof): DerivedProofMetrics {
   const flowStats = {} as Record<FlowKey, FlowDerivedStat>
   let completedFlows = 0
+  let completedRuns = 0
+  let totalRpcCalls = 0
   const allChains = new Set<'bsc' | 'opbnb'>()
   const flowsMap = isRecord(proof?.flows) ? proof.flows : ({} as RoutingProof['flows'])
   const targetRuns =
@@ -916,7 +921,14 @@ export function deriveProofMetrics(proof: RoutingProof): DerivedProofMetrics {
   for (const key of FLOW_KEYS) {
     const flow = flowsMap[key]
     const samples = Array.isArray(flow?.samples) ? flow.samples : []
-    const completed = samples.filter((s) => isValidFlowTrial(key, s)).length
+    const validSamples = samples.filter((s) => isValidFlowTrial(key, s))
+    const completed = validSamples.length
+    completedRuns += completed
+    for (const s of validSamples) {
+      for (const req of s.requests) {
+        totalRpcCalls += req.methods.length
+      }
+    }
     const networks = getObservedNetworksForFlow(flow)
     for (const net of networks) allChains.add(net)
     flowStats[key] = {
@@ -981,6 +993,9 @@ export function deriveProofMetrics(proof: RoutingProof): DerivedProofMetrics {
   return {
     totalFlows: FLOW_KEYS.length,
     completedFlows,
+    completedRuns,
+    totalTargetRuns: targetRuns * FLOW_KEYS.length,
+    totalRpcCalls,
     flowStats,
     unexpectedSockets,
     setupDirectorySockets,
@@ -1053,6 +1068,11 @@ export function formatMs(ms: number | null | undefined, digits = 0): string {
   })} ms`
 }
 
+export function formatSeconds(ms: number | null | undefined, digits = 2): string {
+  if (ms === null || ms === undefined || Number.isNaN(ms)) return '—'
+  return `${(ms / 1000).toFixed(digits)}s`
+}
+
 export function formatDecisionMs(ms: number | null | undefined, digits = 2): string {
   if (ms === null || ms === undefined || Number.isNaN(ms)) return '—'
   const threshold = 10 ** -digits
@@ -1092,13 +1112,13 @@ export function buildRoutingReportMarkdown(
 
   let shaLine: string
   if (options?.shaStatus === 'error') {
-    shaLine = `SSOT SHA-256: computation error in browser (expected \`${EXPECTED_SSOT_SHA256}\`)`
+    shaLine = `Proof Bundle SHA-256: computation error in browser (expected \`${EXPECTED_SSOT_SHA256}\`)`
   } else if (sha256Hex === null) {
-    shaLine = `SSOT SHA-256: not computed yet (expected \`${EXPECTED_SSOT_SHA256}\`)`
+    shaLine = `Proof Bundle SHA-256: not computed yet (expected \`${EXPECTED_SSOT_SHA256}\`)`
   } else if (sha256Hex === EXPECTED_SSOT_SHA256) {
-    shaLine = `SSOT SHA-256: \`${sha256Hex}\` (verified match in browser)`
+    shaLine = `Proof Bundle SHA-256: \`${sha256Hex}\` (verified match in browser)`
   } else {
-    shaLine = `SSOT SHA-256: \`${sha256Hex}\` (MISMATCH: expected \`${EXPECTED_SSOT_SHA256}\`)`
+    shaLine = `Proof Bundle SHA-256: \`${sha256Hex}\` (MISMATCH: expected \`${EXPECTED_SSOT_SHA256}\`)`
   }
 
   const matrixSection: string[] = []

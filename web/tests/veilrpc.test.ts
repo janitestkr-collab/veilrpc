@@ -620,7 +620,7 @@ test('P1-1A & P1-1B & P0-2 TSX render checks: strict checking-state gating, inva
       }),
     )
     assert.ok(checkingInspectorHtml.includes('inspector-status-banner-neutral'))
-    assert.ok(checkingInspectorHtml.includes('Verifying saved Node SSOT SHA-256 digest'))
+    assert.ok(checkingInspectorHtml.includes('Verifying saved Node Proof Bundle SHA-256 digest'))
     assert.ok(!checkingInspectorHtml.includes('0 Observed Node RPC Leaks'))
 
     // 2. P1-1A: While shaStatus === 'checking', RoutingReportDialog disables BOTH export buttons and avoids green 0 Observed Node Leaks badge
@@ -639,7 +639,7 @@ test('P1-1A & P1-1B & P0-2 TSX render checks: strict checking-state gating, inva
     assert.ok(checkingDialogHtml.includes('verifying SHA-256'))
     assert.ok(!checkingDialogHtml.includes('0 Observed Node Leaks'))
     assert.match(checkingDialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Combined MD/)
-    assert.match(checkingDialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Node SSOT JSON/)
+    assert.match(checkingDialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Node Proof JSON/)
 
     // 3. P1-1A: When shaStatus === 'verified', RoutingReportDialog scopes badge to 0 Observed Node Leaks and enables BOTH exports
     const verifiedDialogHtml = renderToStaticMarkup(
@@ -656,7 +656,61 @@ test('P1-1A & P1-1B & P0-2 TSX render checks: strict checking-state gating, inva
     )
     assert.ok(verifiedDialogHtml.includes('3/3 Flows Shielded, 0 Observed Node Leaks'))
     assert.doesNotMatch(verifiedDialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Combined MD/)
-    assert.doesNotMatch(verifiedDialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Node SSOT JSON/)
+    assert.doesNotMatch(verifiedDialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Node Proof JSON/)
+
+    // 3b. Zero internal jargon and accurate per-flow p50s across rendered App + MixnetTopology + Markdown
+    const fullAppHtml = renderToStaticMarkup(
+      createElement(App, {
+        proofInput: proof,
+        rawProofJson: raw,
+        initialShaVerification: {
+          status: 'verified',
+          digest,
+          expected: EXPECTED_SSOT_SHA256,
+          error: null,
+        },
+      }),
+    )
+    const jargonRe = /\b(Blind G3|sloplint|Hallmark|SSOT|ATTACK-FIRST|ratchet|Stage 6)\b/i
+    assert.equal(
+      jargonRe.test(fullAppHtml.replace(/class="[^"]*"/g, '')),
+      false,
+      'Rendered App HTML must contain zero internal QA/harness jargon in visible text',
+    )
+    assert.equal(
+      jargonRe.test(verifiedDialogHtml.replace(/class="[^"]*"/g, '')),
+      false,
+      'Rendered RoutingReportDialog HTML must contain zero internal jargon in visible text',
+    )
+    assert.ok(fullAppHtml.includes('Zero-Leak BNB Chain RPC over Nym Mixnet'))
+    assert.ok(fullAppHtml.includes('constellation-edge'), 'Brand mark must use 3-node routing constellation SVG')
+    assert.ok(fullAppHtml.includes('8.41s p50'))
+    assert.ok(fullAppHtml.includes('3.94s p50'))
+    assert.ok(fullAppHtml.includes('3.99s p50'))
+    const defiTopoHtml = renderToStaticMarkup(
+      createElement(MixnetTopology, {
+        proof,
+        activeFlow: 'defi_quote_simulation',
+        leakFlashKey: 0,
+        lastReceipt: null,
+        totalBlockedCount: 2,
+        ssotValid: true,
+        shaStatus: 'verified',
+      }),
+    )
+    assert.ok(defiTopoHtml.includes('p50 3.94s'))
+    const agentTopoHtml = renderToStaticMarkup(
+      createElement(MixnetTopology, {
+        proof,
+        activeFlow: 'contract_safety_agent',
+        leakFlashKey: 0,
+        lastReceipt: null,
+        totalBlockedCount: 2,
+        ssotValid: true,
+        shaStatus: 'verified',
+      }),
+    )
+    assert.ok(agentTopoHtml.includes('p50 3.99s'))
 
     // 4. P0-2: RoutingReportDialog with stale 8/8 matrix + newer 3/4 BSC error shows error banner and zero Verified chips
     const { env } = createMockBrowserEnv()
@@ -755,7 +809,7 @@ test('P1-1A & P1-1B & P0-2 TSX render checks: strict checking-state gating, inva
         }),
       )
       assert.ok(
-        inspectorHtml.includes('SSOT validation failed'),
+        inspectorHtml.includes('Proof Bundle validation failed'),
         `PrivateInspector must short-circuit fail-closed for ${mut.name}`,
       )
 
@@ -776,7 +830,7 @@ test('P1-1A & P1-1B & P0-2 TSX render checks: strict checking-state gating, inva
         `RoutingReportDialog must short-circuit fail-closed for ${mut.name}`,
       )
       assert.match(dialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Combined MD/)
-      assert.match(dialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Node SSOT JSON/)
+      assert.match(dialogHtml, /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Node Proof JSON/)
 
       const topoHtml = renderToStaticMarkup(
         createElement(MixnetTopology, {
@@ -1194,9 +1248,9 @@ test('P0-2 async probe race guard: deferred SHA completion after BSC 3/4 error n
     // Step 1: Start full 8/8 guard check; pause inside computeSha256Hex after 8/8 matrix finishes
     const fullCheckBtn = findVNode(
       tree,
-      (n) => n.type === 'button' && extractText(n).includes('Run Browser Guard & SSOT Check'),
+      (n) => n.type === 'button' && extractText(n).includes('Run Guard Check'),
     )
-    assert.ok(fullCheckBtn, 'Run Browser Guard & SSOT Check button must exist')
+    assert.ok(fullCheckBtn, 'Run Guard Check button must exist')
     ;(fullCheckBtn.props.onClick as () => void)()
     await digestCalledPromise
     assert.ok(deferredShaResolve, 'Deferred SHA digest must be pending after 8/8 matrix')
@@ -1206,9 +1260,9 @@ test('P0-2 async probe race guard: deferred SHA completion after BSC 3/4 error n
     tree = renderApp()
     const simBtn = findVNode(
       tree,
-      (n) => n.type === 'button' && extractText(n).includes('Simulate Clearnet Leak'),
+      (n) => n.type === 'button' && extractText(n).includes('Simulate Leak'),
     )
-    assert.ok(simBtn, 'Simulate Clearnet Leak button must exist')
+    assert.ok(simBtn, 'Simulate Leak button must exist')
     ;(simBtn.props.onClick as () => void)()
     await new Promise((r) => setTimeout(r, 25))
 
@@ -1239,7 +1293,7 @@ test('P0-2 async probe race guard: deferred SHA completion after BSC 3/4 error n
     // Ensure full-check button is no longer stuck busy
     const postFullCheckBtn = findVNode(
       tree,
-      (n) => n.type === 'button' && extractText(n).includes('Run Browser Guard & SSOT Check'),
+      (n) => n.type === 'button' && extractText(n).includes('Run Guard Check'),
     )
     assert.ok(postFullCheckBtn, 'Full check button must return to idle label')
     assert.equal(postFullCheckBtn.props.disabled, false)
@@ -1302,7 +1356,7 @@ test('P0-2 async probe race guard: deferred SHA completion after BSC 3/4 error n
     digestCalledPromise = resetDeferredSha()
     const fullCheckBtn2 = findVNode(
       tree,
-      (n) => n.type === 'button' && extractText(n).includes('Run Browser Guard & SSOT Check'),
+      (n) => n.type === 'button' && extractText(n).includes('Run Guard Check'),
     )
     ;(fullCheckBtn2!.props.onClick as () => void)()
     await digestCalledPromise

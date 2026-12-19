@@ -218,26 +218,33 @@ async function main() {
       const h1 = document.querySelector('h1')?.textContent?.trim();
       const body = document.body.innerText;
       const svgText = document.querySelector('.topology-svg')?.textContent || '';
+      const topoCaption = document.querySelector('.topology-caption')?.textContent || '';
+      const jargonRe = /\\b(Blind G3|sloplint|Hallmark|SSOT|ATTACK-FIRST|ratchet|Stage 6)\\b/i;
       return {
         h1,
         hasBnbBalance: body.includes('3.0992 BNB'),
         hasClearnetHash: body.includes('3bfaf2d0...4d218'),
         hasNymHash: body.includes('b33fa48f...4796d'),
         hasBlock: body.includes('139,639,432'),
-        hasConceptualLabel: svgText.includes('Conceptual 5-Hop Nym Sphinx Path'),
-        hasSavedNodeRun: svgText.includes('Saved Node run'),
+        hasLiveP50: topoCaption.includes('p50 8.41s') && topoCaption.includes('2026-12-16 live capture'),
+        hasFiveHops: svgText.includes('Entry Gateway') && svgText.includes('Mix L1') && svgText.includes('Mix L3') && svgText.includes('Exit / IPR'),
         noFakeConnected: !svgText.includes('Connected'),
         walletNoOpbnb: svgText.includes('BSC 56 RPC') && !svgText.includes('opBNB'),
+        zeroJargon: !jargonRe.test(body),
+        hasConstellationMark: Boolean(document.querySelector('.brand-lockup .constellation-edge')),
       };
     })()`)
+    assert.equal(initialCheck.h1, 'Zero-Leak BNB Chain RPC over Nym Mixnet')
     assert.equal(initialCheck.hasBnbBalance, true, 'Missing real 3.0992 BNB balance')
     assert.equal(initialCheck.hasClearnetHash, true, 'Missing Clearnet IP hash')
     assert.equal(initialCheck.hasNymHash, true, 'Missing Nym IP hash')
     assert.equal(initialCheck.hasBlock, true, 'Missing real BSC block number')
-    assert.equal(initialCheck.hasConceptualLabel, true, 'Missing conceptual topology label (P0-1)')
-    assert.equal(initialCheck.hasSavedNodeRun, true, 'Missing Saved Node run label (P0-1)')
-    assert.equal(initialCheck.noFakeConnected, true, 'Topology still falsely claims Connected (P0-1)')
-    assert.equal(initialCheck.walletNoOpbnb, true, 'Wallet Shield topology must not show opBNB (P1-2)')
+    assert.equal(initialCheck.hasLiveP50, true, 'Missing active-tab 8.41s live capture caption')
+    assert.equal(initialCheck.hasFiveHops, true, 'Missing 5-hop Sphinx mixnet topology nodes')
+    assert.equal(initialCheck.noFakeConnected, true, 'Topology still falsely claims Connected')
+    assert.equal(initialCheck.walletNoOpbnb, true, 'Wallet Shield topology must not show opBNB')
+    assert.equal(initialCheck.zeroJargon, true, 'Rendered UI contains internal QA/harness jargon')
+    assert.equal(initialCheck.hasConstellationMark, true, 'Topbar missing 3-node routing constellation SVG')
 
     const layout1440 = await checkLayout('1440x900')
     assert.equal(layout1440.overflowX, false, `Overflow at 1440: ${JSON.stringify(layout1440)}`)
@@ -269,16 +276,16 @@ async function main() {
     await cdp.eval(`document.querySelector('.dialog-close-btn').click()`)
     await sleep(200)
 
-    // Click Simulate Clearnet Leak
+    // Click Simulate Leak
     await cdp.eval(`(() => {
-      const btn = [...document.querySelectorAll('button')].find(b => b.textContent.includes('Simulate Clearnet Leak'));
+      const btn = [...document.querySelectorAll('button')].find(b => b.textContent.includes('Simulate Leak'));
       btn.click();
     })()`)
     await sleep(450)
     const leakState = await cdp.eval(`(() => {
       const txt = document.body.innerText;
       return {
-        blockedText: txt.includes('Bypass Blocked') && txt.includes('4 session blocks'),
+        blockedText: txt.includes('Direct Clearnet RPC — Blocked') && txt.includes('4 session blocks'),
         svgText: document.querySelector('.svg-blocked-text')?.textContent?.trim() || '',
       };
     })()`)
@@ -288,17 +295,16 @@ async function main() {
     await cdp.screenshot(shotLeak)
     summary.screenshots.push(shotLeak)
 
-    // Click Run Browser Guard & SSOT Check (2 targets x 4 APIs = 8 checks)
+    // Click Run Guard Check (2 targets x 4 APIs = 8 checks)
     await cdp.eval(`(() => {
-      const btn = [...document.querySelectorAll('button')].find(b => b.textContent.includes('Run Browser Guard & SSOT Check'));
+      const btn = [...document.querySelectorAll('button')].find(b => b.textContent.includes('Run Guard Check'));
       btn.click();
     })()`)
     await sleep(500)
     const probeText = await cdp.eval(`document.querySelector('.probe-status')?.textContent?.trim() || ''`)
     assert.ok(
       probeText.includes('8/8 calls blocked across 2 RPC hosts') &&
-        probeText.includes('SSOT SHA-256 verified') &&
-        probeText.includes('no live browser Nym tunnel'),
+        probeText.includes('Proof Bundle SHA-256 verified'),
       `Probe status failed: ${probeText}`,
     )
 
@@ -383,7 +389,9 @@ async function main() {
     const mdFilePath = resolve(DOWNLOAD_DIR, 'ROUTING_REPORT.md')
     const mdBytes = await waitForFile(mdFilePath)
     const mdContent = mdBytes.toString('utf8')
-    assert.ok(mdContent.includes(EXPECTED_SSOT_SHA256), 'Exported MD missing SSOT SHA-256')
+    assert.ok(mdContent.includes('Proof Bundle SHA-256:'), 'Exported MD missing Proof Bundle SHA-256 label')
+    assert.ok(!/\b(Blind G3|sloplint|Hallmark|SSOT|ATTACK-FIRST|ratchet|Stage 6)\b/i.test(mdContent), 'Exported MD contains internal jargon')
+    assert.ok(mdContent.includes(EXPECTED_SSOT_SHA256), 'Exported MD missing Proof Bundle SHA-256')
     assert.ok(mdContent.includes('(verified match in browser)'), 'Exported MD missing verified match label')
     assert.ok(mdContent.includes('| wallet_metadata_shield | 3 / 3 | 8408.76 | 13071.35 | 4662.60 |'), 'Exported MD missing Wallet latency row')
     assert.ok(mdContent.includes('| defi_quote_simulation | 3 / 3 | 3940.28 | 7737.69 | 3797.41 |'), 'Exported MD missing DeFi latency row')
@@ -392,7 +400,7 @@ async function main() {
     assert.ok(mdContent.includes('Browser matrix check status: **verified** (8/8 blocked'), 'Exported MD missing verified 8/8 matrix summary')
 
     await cdp.eval(`(() => {
-      const jsonBtn = [...document.querySelectorAll('dialog button')].find(b => b.textContent.includes('Export Node SSOT JSON'));
+      const jsonBtn = [...document.querySelectorAll('dialog button')].find(b => b.textContent.includes('Export Node Proof JSON'));
       jsonBtn.click();
     })()`)
     const jsonFilePath = resolve(DOWNLOAD_DIR, 'routing_proof.json')

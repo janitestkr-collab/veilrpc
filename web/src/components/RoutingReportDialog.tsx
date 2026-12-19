@@ -6,7 +6,7 @@ import {
   ChevronRightIcon,
   CloseIcon,
   DownloadIcon,
-  ShieldCheckIcon,
+  RoutingConstellationIcon,
 } from './Icons'
 import {
   computeSampleDistinguishability,
@@ -193,7 +193,10 @@ export function RoutingReportDialog({
   }
 
   const proofValidation = useMemo(
-    () => (ssotValid ? validateRoutingProof(proof) : { ok: false, issues: ['SSOT validation failed'] }),
+    () =>
+      ssotValid
+        ? validateRoutingProof(proof)
+        : { ok: false, issues: ['Proof Bundle validation failed'] },
     [proof, ssotValid],
   )
   const isProofValid = ssotValid && proofValidation.ok
@@ -299,7 +302,7 @@ export function RoutingReportDialog({
   const handleExportJson = () => {
     if (!canExportVerified || !isProofValid) return
     const size = triggerDownload('routing_proof.json', rawProofJson, 'application/json;charset=utf-8')
-    setDownloadNote(`Prepared routing_proof.json (verbatim Node SSOT, ${size.toLocaleString('en-US')} B)`)
+    setDownloadNote(`Prepared routing_proof.json (verbatim Node proof bundle, ${size.toLocaleString('en-US')} B)`)
   }
 
   const handleExportHardenedJson = () => {
@@ -319,7 +322,7 @@ export function RoutingReportDialog({
         <div className="report-sheet">
           <div className="report-top">
             <div className="report-brand-row">
-              <ShieldCheckIcon className="brand-icon-sm" />
+              <RoutingConstellationIcon className="brand-icon-sm" />
               <span className="report-brand-name">VeilRPC</span>
             </div>
             <button
@@ -336,7 +339,7 @@ export function RoutingReportDialog({
           </h2>
           <div className="proof-banner proof-banner-warn" role="alert">
             <BanIcon className="banner-icon" />
-            <span>Fail-closed: saved Node SSOT proof failed structural validation.</span>
+            <span>Fail-closed: saved Node proof bundle failed structural validation.</span>
           </div>
           <ul className="invalid-ssot-list">
             {proofValidation.issues.map((issue, idx) => (
@@ -349,10 +352,10 @@ export function RoutingReportDialog({
               <span>Export Combined MD</span>
             </button>
             <button type="button" className="btn-secondary" onClick={handleExportJson} disabled>
-              <span>Export Node SSOT JSON</span>
+              <span>Export Node Proof JSON</span>
             </button>
             <span className="download-note download-note-warn" role="status">
-              Verified exports paused until SSOT integrity and PASS verdict succeed.
+              Verified exports paused until Proof Bundle integrity and PASS verdict succeed.
             </span>
           </div>
         </div>
@@ -418,7 +421,7 @@ export function RoutingReportDialog({
       <div className="report-sheet">
         <div className="report-top">
           <div className="report-brand-row">
-            <ShieldCheckIcon className="brand-icon-sm" />
+            <RoutingConstellationIcon className="brand-icon-sm" />
             <span className="report-brand-name">VeilRPC</span>
           </div>
           <button
@@ -570,7 +573,7 @@ export function RoutingReportDialog({
         <section className="report-section" aria-label="Bypass prevention proof">
           <div className="section-head-row">
             <h3 className="section-title">
-              <ShieldCheckIcon className="inline-icon" />
+              <CheckCircleIcon className="inline-icon" />
               <span>Bypass Prevention Proof</span>
             </h3>
           </div>
@@ -811,9 +814,9 @@ export function RoutingReportDialog({
             className="btn-secondary"
             onClick={handleExportJson}
             disabled={!canExportVerified}
-            title="Verbatim saved Node routing_proof.json SSOT"
+            title="Verbatim saved Node routing_proof.json proof bundle"
           >
-            <span>Export Node SSOT JSON</span>
+            <span>Export Node Proof JSON</span>
           </button>
           <button
             type="button"
@@ -834,8 +837,8 @@ export function RoutingReportDialog({
               role="status"
             >
               {isCheckingDigest
-                ? 'Verifying SSOT SHA-256 in browser before enabling verified exports.'
-                : 'Verified exports paused until SSOT integrity and PASS verdict succeed.'}
+                ? 'Verifying Proof Bundle SHA-256 in browser before enabling verified exports.'
+                : 'Verified exports paused until Proof Bundle integrity and PASS verdict succeed.'}
             </span>
           )}
           {canExportVerified && downloadNote && (
@@ -854,7 +857,7 @@ export function RoutingReportDialog({
           <div className="scope-body">
             <div className="hash-grid">
               <div>
-                <span className="hash-label">SSOT SHA-256 ({shaStatusLabel})</span>
+                <span className="hash-label">Proof Bundle SHA-256 ({shaStatusLabel})</span>
                 <code className="hash-code">
                   {sha256Hex ?? `Not computed (expected: ${EXPECTED_SSOT_SHA256})`}
                 </code>
@@ -875,7 +878,7 @@ export function RoutingReportDialog({
               </div>
               {resolvedShaStatus === 'mismatch' && (
                 <div>
-                  <span className="hash-label">Expected SSOT SHA-256</span>
+                  <span className="hash-label">Expected Proof Bundle SHA-256</span>
                   <code className="hash-code">{EXPECTED_SSOT_SHA256}</code>
                 </div>
               )}

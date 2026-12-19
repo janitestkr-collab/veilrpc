@@ -4,7 +4,7 @@
 
 Standard JSON-RPC wallet lookups, DeFi quotes, and contract safety checks leak your IP address alongside your on-chain addresses—and, whenever a wallet issues follow-up RPC queries per selection, your post-fetch asset choices—to RPC providers. **VeilRPC** routes read-only BNB Chain and opBNB JSON-RPC traffic through the Nym 5-hop Sphinx mixnet (`@nymproject/mix-fetch` + `viem` batch transport), lets wallets fetch once and inspect 4 assets strictly offline with 0 extra network emissions, provides a drop-in read-only EIP-1193/`viem` SDK (`createVeilReader`), and pairs per-attempt body-byte & isolated worker socket instrumentation with an interactive browser verification studio.
 
-- **Live Web Studio (published 2026-12-16 build):** https://janitestkr-collab.github.io/veilrpc/
+- **Live Web Studio:** https://janitestkr-collab.github.io/veilrpc/ (dark obsidian-slate telemetry studio inspecting the pinned `2026-12-16` live Nym capture alongside the live browser egress guard & offline hardening proofs)
 - **Source Repository:** https://github.com/janitestkr-collab/veilrpc
 - **Track:** BNB Privacy Hackathon — **Nym Track** (*Network Privacy for Wallets, Apps and Agents*)
 - **Evidence Ledger:** [`web/src/data/evidence.json`](web/src/data/evidence.json) verified by [`core/scripts/check-release.mjs`](core/scripts/check-release.mjs)
@@ -132,7 +132,7 @@ npm run audit:hardened    # Writes a fresh offline worker receipt to a unique co
 
 - **Core Suite (`core/`):** `npx tsc --noEmit` exit `0` · `npm run build` clean · `npm test` → **63 / 63 passing** (39 baseline + 24 B1/B2/B3 tests) · `node scripts/check-release.mjs` → **PASS**.
 - **Web Suite (`web/`):** `npx tsc --noEmit` exit `0` · `npm test` → **17 / 17 passing** (11 baseline + 6 B1/B3 tests) · `vite build` (`base: './'`) clean (`42` modules).
-- **UI Craft (`Hallmark sloplint`):** `0` FAIL, `0` REFLEX, `0` WARN across both default and `--genre modern-minimal --scope app` modes.
+- **UI Craft (Automated UI quality lint):** `0` FAIL, `0` REFLEX, `0` WARN across both default and `--genre modern-minimal --scope app` modes.
 - **Live Chrome 3-Tier E2E (`web/scripts/e2e-3tier.mjs`):** `ALL_3_TIERS_PASS: true` across `1440×900`, `390×844`, and `360×800` with `0` console/page/HTTP errors and verified CDP downloads.
 
 ---
