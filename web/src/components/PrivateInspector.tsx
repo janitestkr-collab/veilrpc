@@ -34,6 +34,8 @@ interface PrivateInspectorProps {
   onOpenReport?: () => void
   sha256Hex: string | null
   shaStatus?: ShaStatus
+  hardenedShaStatus?: ShaStatus
+  localReviewShaStatus?: ShaStatus
   ssotValid?: boolean
   browserReceiptCount: number
   totalSessionBlocks?: number
@@ -62,6 +64,8 @@ export function PrivateInspector({
   onOpenReport,
   sha256Hex,
   shaStatus,
+  hardenedShaStatus,
+  localReviewShaStatus: _localReviewShaStatus,
   ssotValid = true,
   browserReceiptCount,
   totalSessionBlocks,
@@ -87,6 +91,7 @@ export function PrivateInspector({
   )
   const resolvedShaStatus: ShaStatus =
     shaStatus ?? (sha256Hex === null ? 'checking' : sha256Hex === EXPECTED_SSOT_SHA256 ? 'verified' : 'mismatch')
+  const resolvedHardenedShaStatus: ShaStatus = hardenedShaStatus ?? 'checking'
   const sessionBlockCount = totalSessionBlocks ?? browserReceiptCount
 
   const activeFlowSummary = isProofValid ? proof.flows[activeFlow] : null
@@ -261,6 +266,19 @@ export function PrivateInspector({
     proof.verdict === 'PASS' &&
     metrics.isCompletePass &&
     resolvedShaStatus === 'verified'
+
+  const offlineProofHasFailure =
+    resolvedShaStatus === 'mismatch' ||
+    resolvedShaStatus === 'error' ||
+    resolvedHardenedShaStatus === 'mismatch' ||
+    resolvedHardenedShaStatus === 'error'
+
+  const offlineProofVerified =
+    integrityVerified &&
+    resolvedHardenedShaStatus === 'verified' &&
+    HARDENED_PROOF_EVAL.ok &&
+    HARDENED_PROOF_EVAL.consistentWithClaim &&
+    HARDENED_PROOF_EVAL.computedVerdict === 'PASS'
 
   const isCheckingDigest =
     isProofValid &&
@@ -626,13 +644,19 @@ export function PrivateInspector({
               <div className="hardening-summary-head">
                 <h3 className="local-review-title">Offline Hardening Receipt (Separate Provenance)</h3>
                 <span className="local-zero-badge tabular">
-                  {HARDENED_PROOF_EVAL.ok && HARDENED_PROOF_EVAL.allSent4096ZeroSpread
+                  {offlineProofVerified && HARDENED_PROOF_EVAL.allSent4096ZeroSpread
                     ? '4,096 B, 0 B spread'
-                    : HARDENED_PROOF_EVAL.computedVerdict}
+                    : offlineProofHasFailure
+                      ? 'Unverified offline proof'
+                      : 'Checking offline proof'}
                 </span>
               </div>
               <p className="local-review-proof-note">
-                Verified offline across isolated Node worker threads (never merged with the 2026-12-16 live Nym capture).
+                {offlineProofVerified
+                  ? 'Verified offline across isolated Node worker threads (never merged with the 2026-12-16 live Nym capture).'
+                  : offlineProofHasFailure
+                    ? 'Unverified offline proof: SHA-256 verification failed or is unavailable (never merged with the 2026-12-16 live Nym capture).'
+                    : 'Checking offline proof SHA-256 across isolated Node worker threads (never merged with the 2026-12-16 live Nym capture).'}
               </p>
               <dl className="local-review-summary">
                 <div className="local-review-row">
@@ -651,7 +675,11 @@ export function PrivateInspector({
                 <div className="local-review-row">
                   <dt>Request body floor</dt>
                   <dd className="tabular">
-                    {HARDENED_PROOF_EVAL.allSent4096ZeroSpread ? '4,096 B (0 B spread)' : 'Unverified'}
+                    {offlineProofVerified && HARDENED_PROOF_EVAL.allSent4096ZeroSpread
+                      ? '4,096 B (0 B spread)'
+                      : offlineProofHasFailure
+                        ? 'Unverified offline proof'
+                        : 'Checking offline proof'}
                   </dd>
                 </div>
                 <div className="local-review-row">

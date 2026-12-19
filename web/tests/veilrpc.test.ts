@@ -1388,3 +1388,257 @@ test('P0-2 async probe race guard: deferred SHA completion after BSC 3/4 error n
     await Promise.all([appServer.close(), realRenderServer.close()])
   }
 })
+
+test('P1-1 fail-closed SHA-256 display & export lock across checking, mismatch, error, and verified states', async () => {
+  const { createElement } = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { createServer } = await import('vite')
+
+  const webJsonPath = resolve(process.cwd(), 'src/data/routingProof.json')
+  const raw = readFileSync(webJsonPath, 'utf8')
+  const proof = JSON.parse(raw) as RoutingProof
+  const digest = await computeSha256Hex(raw)
+  const hardenedRaw = readFileSync(resolve(process.cwd(), 'src/data/hardenedProof.json'), 'utf8')
+  const hardenedDigest = await computeSha256Hex(hardenedRaw)
+  const localReviewRaw = readFileSync(resolve(process.cwd(), 'src/data/localReview.json'), 'utf8')
+  const localReviewDigest = await computeSha256Hex(localReviewRaw)
+
+  // Trailing whitespace mutation produces a valid JSON with a mismatched SHA-256 digest
+  const tamperedRaw = `${raw} `
+  const tamperedDigest = await computeSha256Hex(tamperedRaw)
+  assert.notEqual(tamperedDigest, EXPECTED_SSOT_SHA256)
+
+  const verifiedHardenedSha = {
+    status: 'verified' as const,
+    digest: hardenedDigest,
+    expected: hardenedDigest,
+    error: null,
+  }
+  const verifiedLocalReviewSha = {
+    status: 'verified' as const,
+    digest: localReviewDigest,
+    expected: localReviewDigest,
+    error: null,
+  }
+
+  const server = await createServer({
+    root: process.cwd(),
+    logLevel: 'silent',
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom',
+  })
+
+  try {
+    const [{ App }, { PrivateInspector }, { RoutingReportDialog }] = await Promise.all([
+      server.ssrLoadModule('/src/App.tsx'),
+      server.ssrLoadModule('/src/components/PrivateInspector.tsx'),
+      server.ssrLoadModule('/src/components/RoutingReportDialog.tsx'),
+    ])
+
+    const disabledMdRe = /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Combined MD/
+    const disabledJsonRe = /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Node Proof JSON/
+    const disabledHardenedRe = /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Hardened JSON/
+
+    // 1. App checking state (even if offline receipts already resolved verified)
+    const checkingAppHtml = renderToStaticMarkup(
+      createElement(App, {
+        proofInput: proof,
+        rawProofJson: raw,
+        initialShaVerification: {
+          status: 'checking',
+          digest: null,
+          expected: EXPECTED_SSOT_SHA256,
+          error: null,
+        },
+        initialHardenedShaVerification: verifiedHardenedSha,
+        initialLocalReviewShaVerification: verifiedLocalReviewSha,
+      }),
+    )
+    assert.ok(!checkingAppHtml.includes('SHA-256 verified'))
+    assert.ok(!checkingAppHtml.includes('Verified live run metrics'))
+    assert.ok(!/\bverified offline\b/i.test(checkingAppHtml))
+    assert.ok(checkingAppHtml.includes('Verifying SHA-256'))
+    assert.ok(checkingAppHtml.includes('aria-label="Live run metrics (verifying)"'))
+    assert.match(checkingAppHtml, disabledMdRe)
+    assert.match(checkingAppHtml, disabledJsonRe)
+    assert.match(checkingAppHtml, disabledHardenedRe)
+
+    // 2. App mismatch state (valid JSON + 1 trailing byte; hardened & local review verified)
+    const mismatchAppHtml = renderToStaticMarkup(
+      createElement(App, {
+        proofInput: proof,
+        rawProofJson: tamperedRaw,
+        initialShaVerification: {
+          status: 'mismatch',
+          digest: tamperedDigest,
+          expected: EXPECTED_SSOT_SHA256,
+          error: 'Computed SHA-256 differs from expected Proof Bundle digest',
+        },
+        initialHardenedShaVerification: verifiedHardenedSha,
+        initialLocalReviewShaVerification: verifiedLocalReviewSha,
+      }),
+    )
+    assert.ok(!mismatchAppHtml.includes('SHA-256 verified'))
+    assert.ok(!mismatchAppHtml.includes('Verified live run metrics'))
+    assert.ok(!/\bverified offline\b/i.test(mismatchAppHtml))
+    assert.ok(mismatchAppHtml.includes('SHA-256 mismatch — exports locked'))
+    assert.ok(mismatchAppHtml.includes('aria-label="Unverified live run metrics"'))
+    assert.match(mismatchAppHtml, disabledMdRe)
+    assert.match(mismatchAppHtml, disabledJsonRe)
+    assert.match(mismatchAppHtml, disabledHardenedRe)
+
+    // 3. App error state (WebCrypto unavailable; hardened & local review verified)
+    const errorAppHtml = renderToStaticMarkup(
+      createElement(App, {
+        proofInput: proof,
+        rawProofJson: raw,
+        initialShaVerification: {
+          status: 'error',
+          digest: null,
+          expected: EXPECTED_SSOT_SHA256,
+          error: 'WebCrypto subtle.digest unavailable',
+        },
+        initialHardenedShaVerification: verifiedHardenedSha,
+        initialLocalReviewShaVerification: verifiedLocalReviewSha,
+      }),
+    )
+    assert.ok(!errorAppHtml.includes('SHA-256 verified'))
+    assert.ok(!errorAppHtml.includes('Verified live run metrics'))
+    assert.ok(!/\bverified offline\b/i.test(errorAppHtml))
+    assert.ok(errorAppHtml.includes('SHA-256 check unavailable'))
+    assert.ok(errorAppHtml.includes('aria-label="Unverified live run metrics"'))
+    assert.match(errorAppHtml, disabledMdRe)
+    assert.match(errorAppHtml, disabledJsonRe)
+    assert.match(errorAppHtml, disabledHardenedRe)
+
+    // 4. App verified state (parent + hardened + local review verified)
+    const verifiedAppHtml = renderToStaticMarkup(
+      createElement(App, {
+        proofInput: proof,
+        rawProofJson: raw,
+        initialShaVerification: {
+          status: 'verified',
+          digest,
+          expected: EXPECTED_SSOT_SHA256,
+          error: null,
+        },
+        initialHardenedShaVerification: verifiedHardenedSha,
+        initialLocalReviewShaVerification: verifiedLocalReviewSha,
+      }),
+    )
+    assert.ok(verifiedAppHtml.includes('SHA-256 verified'))
+    assert.ok(verifiedAppHtml.includes('aria-label="Verified live run metrics"'))
+    assert.ok(verifiedAppHtml.includes('hardening proofs verified offline'))
+    assert.doesNotMatch(verifiedAppHtml, disabledMdRe)
+    assert.doesNotMatch(verifiedAppHtml, disabledJsonRe)
+    assert.doesNotMatch(verifiedAppHtml, disabledHardenedRe)
+
+    // 5. PrivateInspector DeFi Quote & Contract Agent: "Verified offline" requires BOTH parent & hardened verified
+    for (const flow of ['defi_quote_simulation', 'contract_safety_agent'] as const) {
+      const bothOk = renderToStaticMarkup(
+        createElement(PrivateInspector, {
+          proof,
+          activeFlow: flow,
+          selectedRun: 2,
+          onSelectRun: () => {},
+          onTestBypassHost: async () => [],
+          onResetCustom: () => {},
+          sha256Hex: digest,
+          shaStatus: 'verified',
+          hardenedShaStatus: 'verified',
+          ssotValid: true,
+          browserReceiptCount: 0,
+        }),
+      )
+      assert.ok(bothOk.includes('Verified offline'), `${flow} should show Verified offline when both verified`)
+      assert.ok(bothOk.includes('4,096 B, 0 B spread'))
+      assert.ok(bothOk.includes('4,096 B (0 B spread)'))
+
+      const checkingCases: Array<['checking' | 'verified', 'checking' | 'verified']> = [
+        ['checking', 'verified'],
+        ['verified', 'checking'],
+        ['checking', 'checking'],
+      ]
+      for (const [parentSt, hardenedSt] of checkingCases) {
+        const html = renderToStaticMarkup(
+          createElement(PrivateInspector, {
+            proof,
+            activeFlow: flow,
+            selectedRun: 2,
+            onSelectRun: () => {},
+            onTestBypassHost: async () => [],
+            onResetCustom: () => {},
+            sha256Hex: parentSt === 'verified' ? digest : null,
+            shaStatus: parentSt,
+            hardenedShaStatus: hardenedSt,
+            ssotValid: true,
+            browserReceiptCount: 0,
+          }),
+        )
+        assert.ok(
+          !/\bverified offline\b/i.test(html),
+          `${flow} (${parentSt}/${hardenedSt}) must not show Verified offline`,
+        )
+        assert.ok(html.includes('Checking offline proof'))
+      }
+
+      const failCases: Array<
+        ['mismatch' | 'error' | 'verified', 'mismatch' | 'error' | 'verified']
+      > = [
+        ['mismatch', 'verified'],
+        ['error', 'verified'],
+        ['verified', 'mismatch'],
+        ['verified', 'error'],
+        ['mismatch', 'mismatch'],
+      ]
+      for (const [parentSt, hardenedSt] of failCases) {
+        const html = renderToStaticMarkup(
+          createElement(PrivateInspector, {
+            proof,
+            activeFlow: flow,
+            selectedRun: 2,
+            onSelectRun: () => {},
+            onTestBypassHost: async () => [],
+            onResetCustom: () => {},
+            sha256Hex: parentSt === 'mismatch' ? tamperedDigest : parentSt === 'verified' ? digest : null,
+            shaStatus: parentSt,
+            hardenedShaStatus: hardenedSt,
+            ssotValid: true,
+            browserReceiptCount: 0,
+          }),
+        )
+        assert.ok(
+          !/\bverified offline\b/i.test(html),
+          `${flow} (${parentSt}/${hardenedSt}) must not show Verified offline`,
+        )
+        assert.ok(html.includes('Unverified offline proof'))
+      }
+    }
+
+    // 6. RoutingReportDialog: parent mismatch/checking/error locks Hardened JSON export even when hardened SHA matches
+    for (const parentSt of ['checking', 'mismatch', 'error'] as const) {
+      const html = renderToStaticMarkup(
+        createElement(RoutingReportDialog, {
+          open: true,
+          onClose: () => {},
+          proof,
+          rawProofJson: parentSt === 'mismatch' ? tamperedRaw : raw,
+          rawHardenedJson: hardenedRaw,
+          browserReceipts: [],
+          sha256Hex: parentSt === 'mismatch' ? tamperedDigest : null,
+          shaStatus: parentSt,
+          hardenedShaVerification: verifiedHardenedSha,
+          localReviewShaVerification: verifiedLocalReviewSha,
+          ssotValid: true,
+        }),
+      )
+      assert.ok(!html.includes('SHA-256 verified'), `Dialog (${parentSt}) must not show SHA-256 verified`)
+      assert.ok(!html.includes('export enabled'), `Dialog (${parentSt}) must not claim export enabled`)
+      assert.match(html, disabledMdRe)
+      assert.match(html, disabledJsonRe)
+      assert.match(html, disabledHardenedRe)
+    }
+  } finally {
+    await server.close()
+  }
+})

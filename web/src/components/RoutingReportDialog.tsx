@@ -275,7 +275,8 @@ export function RoutingReportDialog({
   const hardenedShaStatus: ShaStatus = hardenedShaVerification?.status ?? 'checking'
   const localReviewShaStatus: ShaStatus = localReviewShaVerification?.status ?? 'checking'
   const canExportHardenedVerified = Boolean(
-    customHardened.status === 'idle' &&
+    canExportVerified &&
+      customHardened.status === 'idle' &&
       bundledHardenedEval.ok &&
       bundledHardenedEval.consistentWithClaim &&
       bundledHardenedEval.computedVerdict === 'PASS' &&
@@ -353,6 +354,9 @@ export function RoutingReportDialog({
             </button>
             <button type="button" className="btn-secondary" onClick={handleExportJson} disabled>
               <span>Export Node Proof JSON</span>
+            </button>
+            <button type="button" className="btn-secondary" onClick={handleExportHardenedJson} disabled>
+              <span>Export Hardened JSON</span>
             </button>
             <span className="download-note download-note-warn" role="status">
               Verified exports paused until Proof Bundle integrity and PASS verdict succeed.
@@ -672,11 +676,18 @@ export function RoutingReportDialog({
               {LOCAL_REVIEW_VALIDATION.ok && LOCAL_REVIEW_PROOF && (
                 <p className="evidence-lane-meta tabular">
                   Bundled B1 Offline Review (
-                  {localReviewShaStatus === 'verified'
+                  {resolvedShaStatus === 'verified' && localReviewShaStatus === 'verified'
                     ? 'SHA-256 verified'
-                    : localReviewShaStatus === 'checking'
-                      ? 'verifying SHA-256'
-                      : `UNVERIFIED — SHA-256 ${localReviewShaStatus}`}
+                    : resolvedShaStatus === 'mismatch' ||
+                        resolvedShaStatus === 'error' ||
+                        localReviewShaStatus === 'mismatch' ||
+                        localReviewShaStatus === 'error'
+                      ? `UNVERIFIED — SHA-256 ${
+                          localReviewShaStatus === 'mismatch' || localReviewShaStatus === 'error'
+                            ? localReviewShaStatus
+                            : `parent ${resolvedShaStatus}`
+                        }`
+                      : 'verifying SHA-256'}
                   ): {LOCAL_REVIEW_PROOF.combinationsEvaluated} asset × threshold combinations,{' '}
                   {LOCAL_REVIEW_PROOF.postSelectionExtraRpcCalls} post-selection RPCs, positive control caught{' '}
                   {LOCAL_REVIEW_PROOF.positiveControl.observedExtraReads}/
@@ -703,13 +714,17 @@ export function RoutingReportDialog({
                   {customHardened.status === 'idle'
                     ? activeHardenedEval.computedVerdict === 'PASS' &&
                       activeHardenedEval.consistentWithClaim
-                      ? hardenedShaStatus === 'verified'
+                      ? hardenedShaStatus === 'verified' && resolvedShaStatus === 'verified'
                         ? `Verified PASS (${activeHardenedEval.document.source})`
-                        : hardenedShaStatus === 'checking'
-                          ? `Internal PASS — verifying bundled SHA-256 (${activeHardenedEval.document.source})`
-                          : hardenedShaStatus === 'mismatch'
-                            ? `UNVERIFIED — bundled SHA-256 MISMATCH (internal check: PASS, ${activeHardenedEval.document.source})`
-                            : `UNVERIFIED — bundled SHA-256 error (internal check: PASS, ${activeHardenedEval.document.source})`
+                        : hardenedShaStatus === 'mismatch'
+                          ? `UNVERIFIED — bundled SHA-256 MISMATCH (internal check: PASS, ${activeHardenedEval.document.source})`
+                          : hardenedShaStatus === 'error'
+                            ? `UNVERIFIED — bundled SHA-256 error (internal check: PASS, ${activeHardenedEval.document.source})`
+                            : resolvedShaStatus === 'mismatch'
+                              ? `UNVERIFIED — parent proof SHA-256 MISMATCH (internal check: PASS, ${activeHardenedEval.document.source})`
+                              : resolvedShaStatus === 'error'
+                                ? `UNVERIFIED — parent proof SHA-256 error (internal check: PASS, ${activeHardenedEval.document.source})`
+                                : `Internal PASS — verifying bundled SHA-256 (${activeHardenedEval.document.source})`
                       : `${activeHardenedEval.computedVerdict} (${activeHardenedEval.document.source})`
                     : `Internal ${activeHardenedEval.computedVerdict} (unpinned upload, ${activeHardenedEval.document.source})`}
                   , {activeHardenedEval.totalUniqueBatchReads} unique reads across{' '}
@@ -731,7 +746,13 @@ export function RoutingReportDialog({
                         hardenedShaVerification?.digest
                           ? ` (${shortHex(hardenedShaVerification.digest, 8, 6)})`
                           : ''
-                      }; export enabled, parent proof pinned.`
+                      }; ${
+                        canExportHardenedVerified
+                          ? 'export enabled, parent proof pinned.'
+                          : isCheckingDigest
+                            ? 'export pending parent proof SHA-256 check.'
+                            : 'export locked until parent proof SHA-256 verifies.'
+                      }`
                     : hardenedShaStatus === 'checking'
                       ? 'Bundled receipt SHA-256: checking — full verification and export pending.'
                       : hardenedShaStatus === 'mismatch'

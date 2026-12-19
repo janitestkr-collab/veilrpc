@@ -55,6 +55,8 @@ export interface AppProps {
   rawHardenedJson?: string
   validation?: SsotValidationResult
   initialShaVerification?: ShaVerification
+  initialHardenedShaVerification?: ShaVerification
+  initialLocalReviewShaVerification?: ShaVerification
 }
 
 function jsonValuesEqual(a: unknown, b: unknown): boolean {
@@ -125,6 +127,8 @@ export function App({
   rawHardenedJson = RAW_HARDENED_PROOF_JSON,
   validation,
   initialShaVerification,
+  initialHardenedShaVerification,
+  initialLocalReviewShaVerification,
 }: AppProps = {}) {
   const [activeFlow, setActiveFlow] = useState<FlowKey>('wallet_metadata_shield')
   const [selectedRun, setSelectedRun] = useState<number>(2)
@@ -141,19 +145,23 @@ export function App({
         error: null,
       },
   )
-  const [hardenedShaVerification, setHardenedShaVerification] = useState<ShaVerification>(() => ({
-    status: 'checking',
-    digest: null,
-    expected: PINNED_BUNDLE_DIGESTS.hardened,
-    error: null,
-  }))
+  const [hardenedShaVerification, setHardenedShaVerification] = useState<ShaVerification>(
+    () =>
+      initialHardenedShaVerification ?? {
+        status: 'checking',
+        digest: null,
+        expected: PINNED_BUNDLE_DIGESTS.hardened,
+        error: null,
+      },
+  )
   const [localReviewShaVerification, setLocalReviewShaVerification] = useState<ShaVerification>(
-    () => ({
-      status: 'checking',
-      digest: null,
-      expected: PINNED_BUNDLE_DIGESTS.localReview,
-      error: null,
-    }),
+    () =>
+      initialLocalReviewShaVerification ?? {
+        status: 'checking',
+        digest: null,
+        expected: PINNED_BUNDLE_DIGESTS.localReview,
+        error: null,
+      },
   )
   const [probeBusy, setProbeBusy] = useState<boolean>(false)
   const [probeResult, setProbeResult] = useState<ProbeResult | null>(null)
@@ -291,63 +299,67 @@ export function App({
 
   useEffect(() => {
     let active = true
-    computeSha256Hex(rawHardenedJson)
-      .then((digest) => {
-        if (!active) return
-        setHardenedShaVerification(
-          digest === PINNED_BUNDLE_DIGESTS.hardened
-            ? { status: 'verified', digest, expected: PINNED_BUNDLE_DIGESTS.hardened, error: null }
-            : {
-                status: 'mismatch',
-                digest,
-                expected: PINNED_BUNDLE_DIGESTS.hardened,
-                error: 'Computed SHA-256 differs from pinned hardened receipt digest',
-              },
-        )
-      })
-      .catch((err: unknown) => {
-        if (!active) return
-        setHardenedShaVerification({
-          status: 'error',
-          digest: null,
-          expected: PINNED_BUNDLE_DIGESTS.hardened,
-          error: err instanceof Error ? err.message : 'Unable to compute SHA-256 in browser',
+    if (!initialHardenedShaVerification) {
+      computeSha256Hex(rawHardenedJson)
+        .then((digest) => {
+          if (!active) return
+          setHardenedShaVerification(
+            digest === PINNED_BUNDLE_DIGESTS.hardened
+              ? { status: 'verified', digest, expected: PINNED_BUNDLE_DIGESTS.hardened, error: null }
+              : {
+                  status: 'mismatch',
+                  digest,
+                  expected: PINNED_BUNDLE_DIGESTS.hardened,
+                  error: 'Computed SHA-256 differs from pinned hardened receipt digest',
+                },
+          )
         })
-      })
+        .catch((err: unknown) => {
+          if (!active) return
+          setHardenedShaVerification({
+            status: 'error',
+            digest: null,
+            expected: PINNED_BUNDLE_DIGESTS.hardened,
+            error: err instanceof Error ? err.message : 'Unable to compute SHA-256 in browser',
+          })
+        })
+    }
 
-    computeSha256Hex(RAW_LOCAL_REVIEW_JSON)
-      .then((digest) => {
-        if (!active) return
-        setLocalReviewShaVerification(
-          digest === PINNED_BUNDLE_DIGESTS.localReview
-            ? {
-                status: 'verified',
-                digest,
-                expected: PINNED_BUNDLE_DIGESTS.localReview,
-                error: null,
-              }
-            : {
-                status: 'mismatch',
-                digest,
-                expected: PINNED_BUNDLE_DIGESTS.localReview,
-                error: 'Computed SHA-256 differs from pinned local-review digest',
-              },
-        )
-      })
-      .catch((err: unknown) => {
-        if (!active) return
-        setLocalReviewShaVerification({
-          status: 'error',
-          digest: null,
-          expected: PINNED_BUNDLE_DIGESTS.localReview,
-          error: err instanceof Error ? err.message : 'Unable to compute SHA-256 in browser',
+    if (!initialLocalReviewShaVerification) {
+      computeSha256Hex(RAW_LOCAL_REVIEW_JSON)
+        .then((digest) => {
+          if (!active) return
+          setLocalReviewShaVerification(
+            digest === PINNED_BUNDLE_DIGESTS.localReview
+              ? {
+                  status: 'verified',
+                  digest,
+                  expected: PINNED_BUNDLE_DIGESTS.localReview,
+                  error: null,
+                }
+              : {
+                  status: 'mismatch',
+                  digest,
+                  expected: PINNED_BUNDLE_DIGESTS.localReview,
+                  error: 'Computed SHA-256 differs from pinned local-review digest',
+                },
+          )
         })
-      })
+        .catch((err: unknown) => {
+          if (!active) return
+          setLocalReviewShaVerification({
+            status: 'error',
+            digest: null,
+            expected: PINNED_BUNDLE_DIGESTS.localReview,
+            error: err instanceof Error ? err.message : 'Unable to compute SHA-256 in browser',
+          })
+        })
+    }
 
     return () => {
       active = false
     }
-  }, [rawHardenedJson])
+  }, [rawHardenedJson, initialHardenedShaVerification, initialLocalReviewShaVerification])
 
   const handleSimulateLeak = useCallback(async () => {
     const guard = guardRef.current
@@ -610,6 +622,32 @@ export function App({
             ? 'Distinct Exit'
             : 'Unverified'
 
+  const metricStripAriaLabel =
+    shaVerification.status === 'verified'
+      ? 'Verified live run metrics'
+      : shaVerification.status === 'checking'
+        ? 'Live run metrics (verifying)'
+        : 'Unverified live run metrics'
+
+  const footerShaStatusCopy =
+    shaVerification.status === 'verified'
+      ? 'SHA-256 verified'
+      : shaVerification.status === 'checking'
+        ? 'Verifying SHA-256'
+        : shaVerification.status === 'mismatch'
+          ? 'SHA-256 mismatch — exports locked'
+          : 'SHA-256 check unavailable'
+
+  const footerHardeningCopy =
+    shaVerification.status === 'mismatch' ||
+    shaVerification.status === 'error' ||
+    hardenedShaVerification.status === 'mismatch' ||
+    hardenedShaVerification.status === 'error'
+      ? 'B1/B2/B3 offline hardening proofs unverified.'
+      : shaVerification.status === 'verified' && hardenedShaVerification.status === 'verified'
+        ? 'B1/B2/B3 hardening proofs verified offline.'
+        : 'B1/B2/B3 offline hardening proofs checking.'
+
   return (
     <div className="app-shell">
       <header className="studio-topbar">
@@ -661,7 +699,7 @@ export function App({
           {/* Compact Hero Header & Inline Tabular Metric Strip */}
           <section className="hero-header" aria-label="Live mainnet proof overview">
             <h1 className="hero-title">Zero-Leak BNB Chain RPC over Nym Mixnet</h1>
-            <div className="metric-strip tabular" aria-label="Verified live run metrics">
+            <div className="metric-strip tabular" aria-label={metricStripAriaLabel}>
               <div className="metric-strip-item">
                 <strong className="metric-strip-value">
                   {proofMetrics.completedRuns} / {proofMetrics.totalTargetRuns}
@@ -804,6 +842,8 @@ export function App({
             onOpenReport={() => setReportOpen(true)}
             sha256Hex={shaVerification.digest}
             shaStatus={shaVerification.status}
+            hardenedShaStatus={hardenedShaVerification.status}
+            localReviewShaStatus={localReviewShaVerification.status}
             ssotValid={proofValidation.ok}
             browserReceiptCount={browserReceipts.length}
             totalSessionBlocks={totalSessionBlocks}
@@ -814,8 +854,8 @@ export function App({
       <footer className="studio-footer">
         <div className="studio-footer-inner">
           <p className="studio-footer-copy">
-            2026-12-16 live Nym mainnet capture (SHA-256 verified) + live browser egress guard. No
-            live browser Nym tunnel; B1/B2/B3 hardening proofs verified offline.
+            2026-12-16 live Nym mainnet capture ({footerShaStatusCopy}) + live browser egress guard.
+            No live browser Nym tunnel; {footerHardeningCopy}
           </p>
         </div>
       </footer>
