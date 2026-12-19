@@ -271,16 +271,31 @@ export function RoutingReportDialog({
       metrics.isCompletePass &&
       resolvedShaStatus === 'checking',
   )
-  const canExportVerified = integrityVerified
   const hardenedShaStatus: ShaStatus = hardenedShaVerification?.status ?? 'checking'
   const localReviewShaStatus: ShaStatus = localReviewShaVerification?.status ?? 'checking'
-  const canExportHardenedVerified = Boolean(
-    canExportVerified &&
-      customHardened.status === 'idle' &&
-      bundledHardenedEval.ok &&
+  const isHardenedStructurallyValid = Boolean(
+    bundledHardenedEval.ok &&
       bundledHardenedEval.consistentWithClaim &&
-      bundledHardenedEval.computedVerdict === 'PASS' &&
-      hardenedShaStatus === 'verified',
+      bundledHardenedEval.computedVerdict === 'PASS',
+  )
+  const hardenedIntegrityVerified = Boolean(
+    isHardenedStructurallyValid && hardenedShaStatus === 'verified',
+  )
+  const isCheckingExportDigests = Boolean(
+    isProofValid &&
+      metrics &&
+      proof.verdict === 'PASS' &&
+      metrics.isCompletePass &&
+      isHardenedStructurallyValid &&
+      resolvedShaStatus !== 'mismatch' &&
+      resolvedShaStatus !== 'error' &&
+      hardenedShaStatus !== 'mismatch' &&
+      hardenedShaStatus !== 'error' &&
+      (resolvedShaStatus === 'checking' || hardenedShaStatus === 'checking'),
+  )
+  const canExportVerified = Boolean(integrityVerified && hardenedIntegrityVerified)
+  const canExportHardenedVerified = Boolean(
+    canExportVerified && customHardened.status === 'idle',
   )
 
   const guardDisplay = resolveBrowserGuardDisplay(effectiveMatrix, lastTargetReport)
@@ -307,10 +322,34 @@ export function RoutingReportDialog({
   }
 
   const handleExportHardenedJson = () => {
-    if (!canExportHardenedVerified) return
+    if (!canExportHardenedVerified || !isProofValid) return
     const size = triggerDownload('hardened.json', rawHardenedJson, 'application/json;charset=utf-8')
     setDownloadNote(`Prepared hardened.json (verbatim offline hardened receipt, ${size.toLocaleString('en-US')} B)`)
   }
+
+  const exportPausedMessage = (() => {
+    if (isCheckingExportDigests) {
+      if (resolvedShaStatus === 'checking' && hardenedShaStatus === 'checking') {
+        return 'Verifying Proof Bundle and offline hardened receipt SHA-256 in browser before enabling verified exports.'
+      }
+      if (hardenedShaStatus === 'checking') {
+        return 'Verifying offline hardened receipt SHA-256 in browser before enabling verified exports.'
+      }
+      return 'Verifying Proof Bundle SHA-256 in browser before enabling verified exports.'
+    }
+    if (integrityVerified) {
+      if (hardenedShaStatus === 'mismatch') {
+        return 'Verified exports paused: offline hardened receipt SHA-256 mismatch.'
+      }
+      if (hardenedShaStatus === 'error') {
+        return 'Verified exports paused: offline hardened receipt SHA-256 check unavailable.'
+      }
+      if (!isHardenedStructurallyValid) {
+        return 'Verified exports paused: offline hardened receipt failed validation or PASS verdict.'
+      }
+    }
+    return 'Verified exports paused until live Proof Bundle and offline hardened receipt integrity and PASS verdicts succeed.'
+  })()
 
   if (!isProofValid || !metrics) {
     return (
@@ -851,15 +890,13 @@ export function RoutingReportDialog({
           {!canExportVerified && (
             <span
               className={
-                isCheckingDigest
+                isCheckingExportDigests
                   ? 'download-note download-note-neutral'
                   : 'download-note download-note-warn'
               }
               role="status"
             >
-              {isCheckingDigest
-                ? 'Verifying Proof Bundle SHA-256 in browser before enabling verified exports.'
-                : 'Verified exports paused until Proof Bundle integrity and PASS verdict succeed.'}
+              {exportPausedMessage}
             </span>
           )}
           {canExportVerified && downloadNote && (

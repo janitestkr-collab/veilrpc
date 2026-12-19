@@ -586,6 +586,8 @@ test('P1-1A & P1-1B & P0-2 TSX render checks: strict checking-state gating, inva
   const raw = readFileSync(webJsonPath, 'utf8')
   const proof = JSON.parse(raw) as RoutingProof
   const digest = await computeSha256Hex(raw)
+  const hardenedRaw = readFileSync(resolve(process.cwd(), 'src/data/hardenedProof.json'), 'utf8')
+  const hardenedDigest = await computeSha256Hex(hardenedRaw)
 
   const server = await createServer({
     root: process.cwd(),
@@ -648,9 +650,16 @@ test('P1-1A & P1-1B & P0-2 TSX render checks: strict checking-state gating, inva
         onClose: () => {},
         proof,
         rawProofJson: raw,
+        rawHardenedJson: hardenedRaw,
         browserReceipts: [],
         sha256Hex: digest,
         shaStatus: 'verified',
+        hardenedShaVerification: {
+          status: 'verified',
+          digest: hardenedDigest,
+          expected: hardenedDigest,
+          error: null,
+        },
         ssotValid: true,
       }),
     )
@@ -1640,5 +1649,278 @@ test('P1-1 fail-closed SHA-256 display & export lock across checking, mismatch, 
     }
   } finally {
     await server.close()
+  }
+})
+
+test('P1-1 R3 bidirectional export lock: live verified + hardened checking/mismatch/error locks all 3 exports and refuses handlers', async () => {
+  const { createElement } = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { createServer } = await import('vite')
+
+  const raw = readFileSync(resolve(process.cwd(), 'src/data/routingProof.json'), 'utf8')
+  const proof = JSON.parse(raw) as RoutingProof
+  const digest = await computeSha256Hex(raw)
+  const hardenedRaw = readFileSync(resolve(process.cwd(), 'src/data/hardenedProof.json'), 'utf8')
+  const hardenedDigest = await computeSha256Hex(hardenedRaw)
+  const localReviewRaw = readFileSync(resolve(process.cwd(), 'src/data/localReview.json'), 'utf8')
+  const localReviewDigest = await computeSha256Hex(localReviewRaw)
+
+  // 1-byte appended hardened JSON: structurally identical JSON, mismatched SHA-256
+  const tamperedHardenedRaw = `${hardenedRaw} `
+  const tamperedHardenedDigest = await computeSha256Hex(tamperedHardenedRaw)
+  assert.notEqual(tamperedHardenedDigest, hardenedDigest)
+
+  const verifiedLiveSha = {
+    status: 'verified' as const,
+    digest,
+    expected: EXPECTED_SSOT_SHA256,
+    error: null,
+  }
+  const verifiedLocalReviewSha = {
+    status: 'verified' as const,
+    digest: localReviewDigest,
+    expected: localReviewDigest,
+    error: null,
+  }
+
+  type VNode = { type: unknown; props: Record<string, unknown> }
+  const isVNode = (x: unknown): x is VNode =>
+    typeof x === 'object' && x !== null && 'type' in x && 'props' in x
+  const extractText = (node: unknown): string => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(extractText).join('')
+    if (isVNode(node)) return extractText(node.props.children)
+    return ''
+  }
+  const findVNode = (node: unknown, predicate: (v: VNode) => boolean): VNode | null => {
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const hit = findVNode(child, predicate)
+        if (hit) return hit
+      }
+      return null
+    }
+    if (!isVNode(node)) return null
+    if (predicate(node)) return node
+    return findVNode(node.props.children, predicate)
+  }
+
+  let slots: unknown[] = []
+  let cursor = 0
+  const mockReact = {
+    Fragment: Symbol('Fragment'),
+    createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({
+      type,
+      props: { ...(props ?? {}), children: children.length <= 1 ? children[0] : children },
+    }),
+    useState: <T,>(initial: T | (() => T)) => {
+      const idx = cursor++
+      if (!(idx in slots)) {
+        slots[idx] = typeof initial === 'function' ? (initial as () => T)() : initial
+      }
+      const setState = (next: T | ((prev: T) => T)) => {
+        slots[idx] =
+          typeof next === 'function' ? (next as (prev: T) => T)(slots[idx] as T) : next
+      }
+      return [slots[idx] as T, setState] as const
+    },
+    useRef: <T,>(initial: T) => {
+      const idx = cursor++
+      if (!(idx in slots)) slots[idx] = { current: initial }
+      return slots[idx] as { current: T }
+    },
+    useMemo: <T,>(fn: () => T) => fn(),
+    useCallback: <T extends Function>(fn: T) => fn,
+    useEffect: () => {},
+  }
+  const jsxFactory = (type: unknown, props: Record<string, unknown>) => ({ type, props })
+  ;(globalThis as Record<string, unknown>).__VEILRPC_R3_MOCK_REACT__ = {
+    react: mockReact,
+    jsxRuntime: {
+      Fragment: mockReact.Fragment,
+      jsx: jsxFactory,
+      jsxs: jsxFactory,
+      jsxDEV: jsxFactory,
+    },
+  }
+  const mockReactPlugin = {
+    name: 'veilrpc-r3-mock-react',
+    enforce: 'pre' as const,
+    resolveId(id: string) {
+      if (id === 'react') return '\0veilrpc-r3-mock-react'
+      if (id === 'react/jsx-runtime' || id === 'react/jsx-dev-runtime') {
+        return '\0veilrpc-r3-mock-jsx-runtime'
+      }
+      return null
+    },
+    load(id: string) {
+      if (id === '\0veilrpc-r3-mock-react') {
+        return [
+          'const r = globalThis.__VEILRPC_R3_MOCK_REACT__.react;',
+          'export const useState = r.useState;',
+          'export const useRef = r.useRef;',
+          'export const useMemo = r.useMemo;',
+          'export const useCallback = r.useCallback;',
+          'export const useEffect = r.useEffect;',
+          'export const createElement = r.createElement;',
+          'export const Fragment = r.Fragment;',
+          'export default r;',
+        ].join('\n')
+      }
+      if (id === '\0veilrpc-r3-mock-jsx-runtime') {
+        return [
+          'const j = globalThis.__VEILRPC_R3_MOCK_REACT__.jsxRuntime;',
+          'export const Fragment = j.Fragment;',
+          'export const jsx = j.jsx;',
+          'export const jsxs = j.jsxs;',
+          'export const jsxDEV = j.jsxDEV;',
+        ].join('\n')
+      }
+      return null
+    },
+  }
+
+  const ssrServer = await createServer({
+    root: process.cwd(),
+    logLevel: 'silent',
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom',
+  })
+  const handlerServer = await createServer({
+    root: process.cwd(),
+    logLevel: 'silent',
+    plugins: [mockReactPlugin],
+    ssr: { noExternal: ['react', 'react/jsx-runtime', 'react/jsx-dev-runtime'] },
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom',
+  })
+
+  const origCreateObjectURL = URL.createObjectURL
+  let downloadCalls = 0
+  URL.createObjectURL = () => {
+    downloadCalls += 1
+    throw new Error('Export handler must refuse download when hardened proof is not verified')
+  }
+
+  try {
+    const [{ App }, { RoutingReportDialog: MockDialog }] = await Promise.all([
+      ssrServer.ssrLoadModule('/src/App.tsx'),
+      handlerServer.ssrLoadModule('/src/components/RoutingReportDialog.tsx'),
+    ])
+
+    const disabledMdRe = /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Combined MD/
+    const disabledJsonRe = /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Node Proof JSON/
+    const disabledHardenedRe = /<button[^>]*disabled=""[^>]*>[\s\S]*?Export Hardened JSON/
+
+    const cases = [
+      {
+        status: 'checking' as const,
+        rawHardened: hardenedRaw,
+        verification: {
+          status: 'checking' as const,
+          digest: null,
+          expected: hardenedDigest,
+          error: null,
+        },
+        expectedNote: 'Verifying offline hardened receipt SHA-256 in browser before enabling verified exports.',
+        expectedNoteClass: 'download-note-neutral',
+      },
+      {
+        status: 'mismatch' as const,
+        rawHardened: tamperedHardenedRaw,
+        verification: {
+          status: 'mismatch' as const,
+          digest: tamperedHardenedDigest,
+          expected: hardenedDigest,
+          error: 'Computed SHA-256 differs from pinned hardened receipt digest',
+        },
+        expectedNote: 'Verified exports paused: offline hardened receipt SHA-256 mismatch.',
+        expectedNoteClass: 'download-note-warn',
+      },
+      {
+        status: 'error' as const,
+        rawHardened: hardenedRaw,
+        verification: {
+          status: 'error' as const,
+          digest: null,
+          expected: hardenedDigest,
+          error: 'WebCrypto subtle.digest unavailable',
+        },
+        expectedNote: 'Verified exports paused: offline hardened receipt SHA-256 check unavailable.',
+        expectedNoteClass: 'download-note-warn',
+      },
+    ]
+
+    for (const tc of cases) {
+      // 1. SSR check through App with initialShaVerification='verified' and hardened checking/mismatch/error
+      const appHtml = renderToStaticMarkup(
+        createElement(App, {
+          proofInput: proof,
+          rawProofJson: raw,
+          rawHardenedJson: tc.rawHardened,
+          initialShaVerification: verifiedLiveSha,
+          initialHardenedShaVerification: tc.verification,
+          initialLocalReviewShaVerification: verifiedLocalReviewSha,
+        }),
+      )
+      assert.match(appHtml, disabledMdRe, `MD button must be disabled when hardened=${tc.status}`)
+      assert.match(appHtml, disabledJsonRe, `Node JSON button must be disabled when hardened=${tc.status}`)
+      assert.match(appHtml, disabledHardenedRe, `Hardened JSON button must be disabled when hardened=${tc.status}`)
+      assert.ok(appHtml.includes(tc.expectedNote), `Expected helper text for hardened=${tc.status}`)
+      assert.ok(appHtml.includes(tc.expectedNoteClass), `Expected tone class for hardened=${tc.status}`)
+
+      // 2. Direct handler invocation check: all 3 buttons are disabled AND click handlers refuse export
+      slots = []
+      cursor = 0
+      const tree = MockDialog({
+        open: true,
+        onClose: () => {},
+        proof,
+        rawProofJson: raw,
+        rawHardenedJson: tc.rawHardened,
+        browserReceipts: [],
+        sha256Hex: digest,
+        shaStatus: 'verified',
+        hardenedShaVerification: tc.verification,
+        localReviewShaVerification: verifiedLocalReviewSha,
+        ssotValid: true,
+      })
+
+      for (const label of ['Export Combined MD', 'Export Node Proof JSON', 'Export Hardened JSON']) {
+        const btn = findVNode(
+          tree,
+          (n) => n.type === 'button' && extractText(n).includes(label),
+        )
+        assert.ok(btn, `${label} button must exist for hardened=${tc.status}`)
+        assert.equal(btn.props.disabled, true, `${label} disabled prop must be true for hardened=${tc.status}`)
+        assert.equal(typeof btn.props.onClick, 'function', `${label} onClick handler must exist`)
+        ;(btn.props.onClick as () => void)()
+      }
+      assert.equal(downloadCalls, 0, `Handlers must refuse all exports when hardened=${tc.status}`)
+    }
+
+    // Control: when both live and hardened proofs are verified, all 3 buttons are enabled
+    const bothVerifiedHtml = renderToStaticMarkup(
+      createElement(App, {
+        proofInput: proof,
+        rawProofJson: raw,
+        rawHardenedJson: hardenedRaw,
+        initialShaVerification: verifiedLiveSha,
+        initialHardenedShaVerification: {
+          status: 'verified',
+          digest: hardenedDigest,
+          expected: hardenedDigest,
+          error: null,
+        },
+        initialLocalReviewShaVerification: verifiedLocalReviewSha,
+      }),
+    )
+    assert.doesNotMatch(bothVerifiedHtml, disabledMdRe)
+    assert.doesNotMatch(bothVerifiedHtml, disabledJsonRe)
+    assert.doesNotMatch(bothVerifiedHtml, disabledHardenedRe)
+  } finally {
+    URL.createObjectURL = origCreateObjectURL
+    delete (globalThis as Record<string, unknown>).__VEILRPC_R3_MOCK_REACT__
+    await Promise.all([ssrServer.close(), handlerServer.close()])
   }
 })
