@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { Copy } from './Copy'
+import { Glyph } from './Icons'
 import { parseLookup, type LookupReceipt } from '../engine/lookup'
 import { LOCAL_REVIEW_SYMBOLS, LOCAL_REVIEW_THRESHOLDS, reviewSnapshotAsset } from '../engine/review'
 import type { RoutingProof, WalletShieldResult } from '../engine/ssotFormatters'
@@ -26,7 +28,7 @@ function Allowances({ wallet, active }: { wallet: WalletShieldResult; active: bo
     return () => observer.disconnect()
   }, [active])
   return <section className="bench-pane allowances">
-    <div className="bench-line"><h2>Token allowances</h2><span>Block {wallet.blockNumber}</span></div>
+    <div className="bench-line"><h2><Glyph name="table" />Token allowances</h2><span>Block {wallet.blockNumber}</span></div>
     <div className="lookup-selects">
       <label>Asset<select value={symbol} onChange={e => setSymbol(e.target.value)}>
         {LOCAL_REVIEW_SYMBOLS.map(name => <option key={name}>{name}</option>)}
@@ -38,15 +40,17 @@ function Allowances({ wallet, active }: { wallet: WalletShieldResult; active: bo
     <div role="status">
       <strong className={result.flagged ? 'bench-warn' : 'bench-kicker'}>{result.statusLabel}</strong>
       <p>{result.reason}</p>
-      <dl className="amounts">
-        <dt>Approved</dt><dd>{units(result.allowance)} {symbol}</dd>
-        <dt>Balance</dt><dd>{units(result.balance)} {symbol}</dd>
-      </dl>
+      <table className="amounts" aria-label="Token amounts"><tbody>
+        <tr><th scope="row">Approved</th><td>{units(result.allowance)} {symbol}</td></tr>
+        <tr><th scope="row">Balance</th><td>{units(result.balance)} {symbol}</td></tr>
+      </tbody></table>
     </div>
-    <p>Owner <code>{wallet.owner}</code></p>
-    <p>Only spender · PancakeSwap V2 <code>{wallet.spender}</code></p>
-    <p>Token <code>{result.address}</code></p>
-    <p>Extra requests observed here · {requests ?? 'Unavailable'}<br/>Browser fetch and XHR while this review is visible.</p>
+    <details><summary>Addresses and browser activity</summary>
+      <p>Owner <code>{wallet.owner}</code></p>
+      <p>Only spender · PancakeSwap V2 <code>{wallet.spender}</code></p>
+      <p>Token <code>{result.address}</code></p>
+      <p>Extra requests observed here · {requests ?? 'Unavailable'}<br/>Browser fetch and XHR while this review is visible.</p>
+    </details>
   </section>
 }
 
@@ -66,7 +70,7 @@ export function Lookup({ proof, active, showProof }: {
     ['Send attempts', local ? local.attempts : sample.requests.length],
     ['Request bytes', local?.bytes?.toLocaleString('en-US')],
     [local ? 'Total time' : 'Read time', (latency / 1000).toFixed(2) + ' s'],
-    ['Failed at', failure ?? 'No failure'],
+    [failure ? 'Failed at' : 'Run status', failure ?? 'No failure'],
   ]
   async function open(input: HTMLInputElement) {
     const chosen = input.files?.[0]
@@ -88,23 +92,28 @@ export function Lookup({ proof, active, showProof }: {
       <div><h1>Check token approvals</h1>
         <p>Read four BSC balances and approvals through Nym. Compare them offline.</p></div>
       <div className="lookup-actions">
-        <button className="btn-primary" onClick={() => file.current?.click()}>Open My Lookup</button>
+        <button className="btn-primary" onClick={() => file.current?.click()}><Glyph name="upload" />Open My Lookup</button>
         <input hidden type="file" ref={file} accept=".json,application/json" onChange={e => open(e.currentTarget)} />
-        <button className="btn-secondary" onClick={showProof}>View Stored Live Proof</button>
+        <button className="btn-secondary" onClick={showProof}>View Stored Live Proof<Glyph name="arrow" /></button>
       </div>
     </div>
     {message && <p role="alert">{message}</p>}
     <section className="bench-pane lookup-route">
       <div className="bench-line">
-        <h2>{local ? 'Local file · Unverified' : 'Stored Nym lookup · Sample 1'}</h2>
+        <h2><Glyph name="pulse" />{local ? 'Local file · Unverified' : 'Stored Nym lookup · Sample 1'}</h2>
         {local && <button className="bench-link" onClick={() => setLocal(null)}>Close file</button>}
         <span>{(local?.timestamp ?? proof.timestamp).replace('T', ' ').slice(0,19)} UTC</span>
       </div>
       <dl className="lookup-metrics">
-        {metrics.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? 'Unrecorded'}</dd></div>)}
+        {metrics.map(([label, value]) => <div key={label}><dt>{label}</dt>
+          <dd className={value == null ? 'unrecorded' : value === 'Unverified' || label === 'Failed at' ? 'bench-warn' : ''}>
+            {value === '56 matched' && <Glyph name="check" />}{value ?? 'Unrecorded'}
+          </dd></div>)}
       </dl>
-      <p>Route policy · Nym only for RPC, no direct retry</p>
-      <p>{local ? 'This run' : 'Entire stored audit, including test blocks'} · {local ? local.blocked ?? 'Unknown' : proof.receipts.length} blocked fetch attempts · {local ? local.sockets : proof.sockets.length} new TCP sockets observed</p>
+      <div className="bench-line route-summary">
+        <p>Route policy · Nym only for RPC, no direct retry</p>
+        <p>{local ? 'This run' : 'Stored audit, including test blocks'} · {local ? local.blocked ?? 'Unknown' : proof.receipts.length} blocked fetch attempts · {local ? local.sockets : proof.sockets.length} new TCP sockets observed</p>
+      </div>
       <details><summary>What was measured</summary>
         <p>{local ? 'The file reports padded request bytes and elapsed time including setup. Values are self-reported.' :
           'The original capture recorded batches and read time. It predates request byte tracking.'} One send can contain several reads. Node counts the first connection attempt per new socket on this thread, excluding reused sockets and other threads. These counts cannot prove a route.</p>
@@ -114,10 +123,10 @@ export function Lookup({ proof, active, showProof }: {
       {wallet ? <Allowances key={local ? local.timestamp : 'saved'} wallet={wallet} active={active} /> :
         <section className="bench-pane"><h2>Lookup stopped</h2><p role="alert">No approval data. Check the failure stage above before retrying.</p></section>}
       <section className="bench-pane">
-        <h2>{local ? 'About this lookup' : 'Look up your own address'}</h2>
+        <h2><Glyph name="terminal" />{local ? 'About this lookup' : 'Look up your own address'}</h2>
         {local && local.extraReads !== null && <p className="bench-kicker">CLI review · {local.extraReads} extra RPC reads across 12 asset and threshold combinations.</p>}
         <p>In the <code>core/</code> folder, run <code>npm ci</code> once, then run</p>
-        <code className="lookup-command">npm run lookup</code>
+        <div className="command-line"><code>npm run lookup</code><Copy text="npm run lookup" label="Copy command" /></div>
         <p>Enter a public address only. Check the scope and type <code>LOOKUP</code> to confirm.</p>
         <p>The RPC sees your address, four tokens and one spender together. The initial lookup uses 12 reads including chain checks.</p>
         <p>Open the JSON saved in <code>~/.veilrpc</code>. It stays in this tab and never enters the public routing report.</p>

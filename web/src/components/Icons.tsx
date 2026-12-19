@@ -2,6 +2,27 @@ import type { SVGProps } from 'react'
 
 type IconProps = SVGProps<SVGSVGElement>
 
+const paths = {
+  upload: 'M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6',
+  arrow: 'M5 12h14m-6-6 6 6-6 6',
+  terminal: 'm4 6 6 6-6 6m9 0h7',
+  check: 'm4 12 5 5L20 6',
+  copy: 'M9 9h11v12H9zM5 15H3V3h11v2',
+  pulse: 'M2 12h5l3-8 4 16 3-8h5',
+  code: 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
+  sliders: 'M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z',
+  table: 'M3 4h18v16H3zM3 10h18M9 10v10',
+  download: 'M12 3v13m-5-5 5 5 5-5M4 20h16',
+  server: 'M3 4h18v6H3zM3 14h18v6H3zM7 7h1m-1 10h1',
+}
+
+export function Glyph({ name }: { name: keyof typeof paths }) {
+  return <svg className="glyph" width="18" height="18" viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={paths[name]} />
+  </svg>
+}
+
 /**
  * Minimalist 3-node interconnected routing constellation mark.
  * Represents multi-hop Sphinx mixnet routing without shield/padlock clichés.

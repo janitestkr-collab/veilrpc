@@ -692,7 +692,7 @@ export function App({
         </div>
         <div className="studio-container" hidden={view !== 'Proof'}>
           <div className="proof-tools">
-            <span className="bench-kicker">Pinned Measured Proof · 2026-12-16</span>
+            <span className="bench-kicker">Pinned Stored Live Proof · 2026-12-16</span>
             <nav className="flow-tabs" aria-label="BNB Chain private flows">
               {FLOW_TABS.map(tab => (
                 <button key={tab.key} type="button" aria-pressed={activeFlow === tab.key}

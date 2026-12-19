@@ -59,6 +59,15 @@ function getRpcDestinationMeta(
 
 const NODE_POSITIONS = [84, 244, 404, 564, 724, 884, 1044] as const
 
+const mix = 'M0 -9 10 -4 0 1 -10 -4zM-10 1 0 6 10 1M-10 6 0 11 10 6'
+const nodeGlyphs = [
+  'M-10 -8H10V6H-10zM0 6V10M-5 10H5',
+  'M1 -9H9V9H1M-10 0H4M0 -4 4 0 0 4',
+  mix, mix, mix,
+  'M-1 -9H-9V9H-1M-4 0H10M6 -4 10 0 6 4',
+  'M-10 -9H10V-2H-10zM-10 2H10V9H-10zM-6 -6H-5M-6 5H-5',
+]
+
 export function MixnetTopology({
   proof,
   activeFlow,
@@ -143,6 +152,17 @@ export function MixnetTopology({
         <span>{statusSuffix}</span>
       </div>
 
+      <div className="compact-route">
+        <ol aria-label="5-hop Nym Sphinx mixnet route">
+          {nodes.map((node, i) => <li key={node.label}>
+            <svg viewBox="-15 -15 30 30" width="26" height="26" aria-hidden="true">
+              <path d={nodeGlyphs[i]} className="node-symbol" />
+            </svg>
+            {node.label}
+          </li>)}
+        </ol>
+        <p>{bypassText}</p>
+      </div>
       <div className="topology-canvas">
         <svg
           className="topology-svg"
@@ -212,9 +232,10 @@ export function MixnetTopology({
           </g>
 
           {/* 7 Circular Nodes */}
-          {nodes.map((node) => (
+          {nodes.map((node, i) => (
             <g key={node.label} transform={`translate(${node.x}, 62)`}>
               <circle r="22" className="svg-hop-circle" />
+              <path d={nodeGlyphs[i]} className="node-symbol" />
               <text x="0" y="45" textAnchor="middle" className="svg-hop-label">
                 {node.label}
               </text>

@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Glyph } from './Icons'
+import { Copy } from './Copy'
 import { controls, direct, examples, exportPolicy, inspect, risk, type Policy } from '../engine/leakLab'
 import { clients, loopback, probe, setup, startCommand, type Chain, type Client } from '../engine/quickConnect'
 
@@ -33,15 +35,15 @@ export function LeakLab() {
   return <>
     <div className="bench-intro">
       <div>
-        <h1>BNB Chain Privacy Workbench</h1>
-        <p><span className="bench-kicker">Interactive Policy Simulation</span> · Edit a request and compare defenses.</p>
+        <h1>RPC Leak Lab</h1>
+        <p><span className="bench-kicker">Interactive Policy Simulation</span> · Compare defenses on a sample or your own request.</p>
       </div>
       {report && <Score baseline={report.baseline} score={report.score} />}
     </div>
     <div className="bench-split">
       <section className="bench-pane">
         <div className="bench-line">
-          <h2>JSON-RPC request</h2>
+          <h2><Glyph name="code" />JSON-RPC request</h2>
           <button className="bench-link" onClick={() => setText('')}>Clear</button>
         </div>
         <select aria-label="Request preset" value={examples.findIndex(e => e.text === text)}
@@ -69,7 +71,7 @@ export function LeakLab() {
 
       <section className="bench-pane">
         <div className="bench-line defense-head">
-          <h2>Exposure by field</h2>
+          <h2><Glyph name="sliders" />Exposure by field</h2>
           <button className="bench-link" disabled={!report} onClick={() => setPolicy(all ? direct :
             { sphinx: true, split: true, jitter: true, failClosed: true, scrub: true })}>
             {all ? 'Disable all' : 'Enable all'}
@@ -95,7 +97,7 @@ export function LeakLab() {
             <details><summary>How scoring works</summary>
               <p>Sum the points per row. The score estimates exposure, not a probability. IP, timing, headers and retry behavior are assumptions. Split requests may add latency.</p>
             </details>
-            <button className="btn-primary" onClick={() => download(policy)}>Download policy</button>
+            <button className="btn-primary" onClick={() => download(policy)}><Glyph name="download" />Download policy</button>
           </div>
           <p>Exports simulation settings only. Your wallet and proxy stay unchanged.</p>
         </> : <p>Fix the request to see the score and export your policy.</p>}
@@ -104,16 +106,11 @@ export function LeakLab() {
   </>
 }
 
-function Copy({ text, label }: { text: string; label: string }) {
-  const [status, setStatus] = useState('')
-  return <button className="btn-secondary" disabled={!text} onClick={async () => {
-    try {
-      await navigator.clipboard.writeText(text)
-      setStatus('Copied')
-    } catch {
-      setStatus('Select and copy manually')
-    }
-  }}>{status || label}</button>
+function Snippet({ text }: { text: string }) {
+  // Tokenize only the generated client example. Copy always uses the original string.
+  return <pre><code>{text.split(/('[^'\n]*'|\b(?:const|import|from|await|throw|if|try|finally|cast)\b|#.*)/g)
+    .map((part, i) => i % 2 === 0 ? part :
+      <span key={i} className={part.startsWith("'") ? 'literal' : part.startsWith('#') ? 'comment' : 'keyword'}>{part}</span>)}</code></pre>
 }
 
 export function QuickConnect({ active }: { active: boolean }) {
@@ -159,12 +156,12 @@ export function QuickConnect({ active }: { active: boolean }) {
     <div className="bench-intro">
       <div>
         <h1>Quick Connect</h1>
-        <p>Read through a local proxy. Use a dedicated client for these eight reads. Signing and sending are disabled.</p>
+        <p>Connect a dedicated client to your local proxy. Eight read methods are available. Signing and sending are disabled.</p>
       </div>
     </div>
     <div className="bench-split connect">
       <section className="bench-pane">
-        <h2>Local endpoint</h2>
+        <h2><Glyph name="server" />Local endpoint</h2>
         <div className="bench-config">
           <label>Network<select aria-label="Network" value={chain} onChange={e => setChain(Number(e.target.value) as Chain)}>
             <option value="56">BSC Mainnet (56)</option><option value="204">opBNB (204)</option>
@@ -175,26 +172,26 @@ export function QuickConnect({ active }: { active: boolean }) {
         </div>
         {chain === 97 ? <p className="bench-warn">External proxy only. VeilRPC does not serve testnet.</p> :
           <><p>In <code>core/</code>, run <code>npm ci</code> once. Start Nym and wait for chain verification.</p>
-          {command && <div className="bench-line"><code>{command}</code><Copy key={command} text={command} label="Copy command" /></div>}
+          {command && <div className="command-line"><code>{command}</code><Copy key={command} text={command} label="Copy command" /></div>}
           <details><summary>Supported reads · No direct retry</summary><p>eth_chainId, eth_blockNumber, eth_getBalance, eth_call, eth_estimateGas, eth_getCode, eth_getStorageAt and eth_getLogs. Send one request at a time. Browser access is limited to the two probe methods.</p></details></>}
-        {url ? <div className="bench-line"><code>{url}</code><Copy key={url} text={url} label="Copy URL" /></div> :
+        {url ? <div className="command-line"><code>{url}</code><Copy key={url} text={url} label="Copy URL" /></div> :
           <p role="alert">Enter a port from 1 to 65535 without leading zeros.</p>}
         <div className="bench-probe">
-          <span className="bench-kicker">Live Local Proxy Probe</span>
+          <h2><Glyph name="pulse" />Live Local Proxy Probe</h2>
           <p>Send only <code>eth_chainId</code> and <code>eth_blockNumber</code> to this endpoint. The proxy may forward them upstream.</p>
-          <button className="btn-primary" disabled={status.busy || !url} onClick={test}>
+          <div className="bench-line"><button className="btn-primary" disabled={status.busy || !url} onClick={test}>
             {status.busy ? 'Checking…' : 'Test Local Proxy'}
           </button>
-          <p role="status" className={status.error ? 'bench-warn' : ''}>{status.message || 'Not tested yet.'}</p>
+          <p role="status" className={status.error ? 'bench-warn' : ''}>{status.message || 'Not tested yet.'}</p></div>
           <p>This checks connectivity and chain ID. It cannot verify Nym routing.</p>
         </div>
       </section>
       <section className="bench-pane">
-        <div className="bench-line"><h2>Integration</h2><Copy key={snippet} text={snippet} label="Copy setup" /></div>
+        <div className="bench-line"><h2><Glyph name="code" />Integration</h2><Copy key={snippet} text={snippet} label="Copy setup" /></div>
         <select aria-label="Integration client" value={client} onChange={e => setClient(e.target.value as Client)}>
           {clients.map(name => <option key={name}>{name}</option>)}
         </select>
-        <pre><code>{snippet || 'Choose a valid local port first.'}</code></pre>
+        <Snippet text={snippet || 'Choose a valid local port first.'} />
         <p>{client === 'Foundry cast' ? 'Run the commands one at a time. Verify the chain ID before reading a block.' :
           'Run as a Node.js ES module with the selected library installed. Node fetch uses the built-in client.'}</p>
         <p>Only this client uses the URL. Other apps and wallet services keep their own routes.</p>
