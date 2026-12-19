@@ -3,6 +3,7 @@ import { BanIcon, RoutingConstellationIcon } from './components/Icons'
 import { MixnetTopology } from './components/MixnetTopology'
 import { PrivateInspector } from './components/PrivateInspector'
 import { RoutingReportDialog } from './components/RoutingReportDialog'
+import { Lookup } from './components/Lookup'
 import { LeakLab, QuickConnect } from './components/Workbench'
 import './workbench.css'
 import {
@@ -172,7 +173,7 @@ export function App({
   )
   const [lastTargetReport, setLastTargetReport] = useState<TargetLeakProbeReport | null>(null)
   const [simulating, setSimulating] = useState<boolean>(false)
-  const [view, setView] = useState('RPC Leak Lab')
+  const [view, setView] = useState('Lookup')
 
   const guardRef = useRef<BrowserGuardHandle | null>(null)
   const probeSeqRef = useRef<number>(0)
@@ -661,7 +662,7 @@ export function App({
           </div>
 
           <nav className="flow-tabs bench-nav" aria-label="Privacy workbench">
-            {['RPC Leak Lab', 'Quick Connect', 'Proof'].map(name => (
+            {['Lookup', 'Quick Connect', 'RPC Leak Lab', 'Proof'].map(name => (
               <button key={name} className={view === name ? 'flow-tab flow-tab-active' : 'flow-tab'}
                 aria-pressed={view === name} onClick={() => setView(name)}>{name}</button>
             ))}
@@ -680,6 +681,9 @@ export function App({
       </header>
 
       <main className="studio-main">
+        <div className="studio-container bench" hidden={view !== 'Lookup'}>
+          <Lookup proof={validProof} active={view === 'Lookup'} showProof={() => setView('Proof')} />
+        </div>
         <div className="studio-container bench" hidden={view !== 'RPC Leak Lab'}>
           <LeakLab />
         </div>

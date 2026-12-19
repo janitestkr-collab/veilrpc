@@ -109,7 +109,7 @@ export const SYNTHETIC_UNLIMITED_EXAMPLE: LocalReviewSnapshot = {
  * Zero network handles, zero storage side effects.
  */
 export function reviewSnapshotAsset(
-  snapshot: LocalReviewSnapshot,
+  snapshot: Pick<LocalReviewSnapshot, 'assets' | 'spender' | 'blockNumber'>,
   symbol: string,
   thresholdBps: number,
 ): LocalAssetReviewResult {

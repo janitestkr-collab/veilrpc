@@ -19,6 +19,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test dist/tests/*.test.js",
+    "serve-rpc": "npm run build && node dist/scripts/serve-rpc.js",
+    "lookup": "npm run build && node dist/scripts/lookup-cli.js",
     "audit:live": "npm run build && node dist/scripts/run-live-audit.js",
     "audit:hardened": "npm run build && node dist/scripts/run-hardened-audit.js",
     "proof:privacy": "npm run build && node dist/scripts/exportPrivacyProof.js",

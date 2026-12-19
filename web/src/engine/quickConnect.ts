@@ -1,21 +1,21 @@
-export type Chain = 56 | 97
-export const clients = ['MetaMask / Rabby', 'Foundry cast', 'viem', 'ethers v6', 'Node fetch'] as const
+export type Chain = 56 | 204 | 97
+export const clients = ['viem', 'Foundry cast', 'ethers v6', 'Node fetch'] as const
 export type Client = typeof clients[number]
 
 export function loopback(port: string) {
   return /^[1-9]\d{0,4}$/.test(port) && Number(port) <= 65535 ? 'http://127.0.0.1:' + port : null
 }
 
+export function startCommand(port: string, chain: Chain) {
+  if (!loopback(port) || (chain !== 56 && chain !== 204)) return ''
+  return 'npm run serve-rpc -- ' + chain + ' ' + port
+}
+
 export function setup(client: Client, port: string, chain: Chain) {
   const url = loopback(port)
   if (!url) return ''
-  const network = chain === 56 ? 'bsc' : 'bscTestnet'
+  const network = chain === 56 ? 'bsc' : chain === 204 ? 'opBNB' : 'bscTestnet'
   switch (client) {
-    case 'MetaMask / Rabby':
-      return `Network: BSC ${chain === 56 ? 'Mainnet' : 'Testnet'}
-RPC URL: ${url}
-Chain ID: ${chain}
-Currency symbol: ${chain === 56 ? 'BNB' : 'tBNB'}`
     case 'Foundry cast':
       return `# Expect chain ID ${chain}. Stop on mismatch.
 cast chain-id --rpc-url ${url}
@@ -26,7 +26,7 @@ import { ${network} } from 'viem/chains'
 
 const client = createPublicClient({
   chain: ${network},
-  transport: http('${url}', { retryCount: 0 }),
+  transport: http('${url}', { retryCount: 0, timeout: 40000, fetchOptions: { redirect: 'error' } }),
 })
 if (await client.getChainId() !== ${chain}) throw Error('Wrong chain')
 console.log(await client.getBlockNumber())`

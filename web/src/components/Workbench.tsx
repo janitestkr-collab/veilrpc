@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { controls, direct, examples, exportPolicy, inspect, risk, type Policy } from '../engine/leakLab'
-import { clients, loopback, probe, setup, type Chain, type Client } from '../engine/quickConnect'
+import { clients, loopback, probe, setup, startCommand, type Chain, type Client } from '../engine/quickConnect'
 
 function download(policy: Policy) {
   const a = document.createElement('a')
@@ -123,6 +123,7 @@ export function QuickConnect({ active }: { active: boolean }) {
   const [status, setStatus] = useState({ busy: false, message: '', error: false })
   const current = useRef<AbortController | null>(null)
   const url = loopback(port)
+  const command = startCommand(port, chain)
   const snippet = setup(client, port, chain)
 
   useEffect(() => {
@@ -158,7 +159,7 @@ export function QuickConnect({ active }: { active: boolean }) {
     <div className="bench-intro">
       <div>
         <h1>Quick Connect</h1>
-        <p>Use a trusted local JSON-RPC proxy on this device. The read-only SDK does not start a server.</p>
+        <p>Read through a local proxy. Use a dedicated client for these eight reads. Signing and sending are disabled.</p>
       </div>
     </div>
     <div className="bench-split connect">
@@ -166,18 +167,23 @@ export function QuickConnect({ active }: { active: boolean }) {
         <h2>Local endpoint</h2>
         <div className="bench-config">
           <label>Network<select aria-label="Network" value={chain} onChange={e => setChain(Number(e.target.value) as Chain)}>
-            <option value="56">BSC Mainnet (56)</option><option value="97">BSC Testnet (97)</option>
+            <option value="56">BSC Mainnet (56)</option><option value="204">opBNB (204)</option>
+            <option value="97">Testnet (97) · external only</option>
           </select></label>
           <label>Port<input inputMode="numeric" autoComplete="off" value={port}
             onChange={e => setPort(e.target.value)} aria-invalid={!url} /></label>
         </div>
+        {chain === 97 ? <p className="bench-warn">External proxy only. VeilRPC does not serve testnet.</p> :
+          <><p>In <code>core/</code>, run <code>npm ci</code> once. Start Nym and wait for chain verification.</p>
+          {command && <div className="bench-line"><code>{command}</code><Copy key={command} text={command} label="Copy command" /></div>}
+          <details><summary>Supported reads · No direct retry</summary><p>eth_chainId, eth_blockNumber, eth_getBalance, eth_call, eth_estimateGas, eth_getCode, eth_getStorageAt and eth_getLogs. Send one request at a time. Browser access is limited to the two probe methods.</p></details></>}
         {url ? <div className="bench-line"><code>{url}</code><Copy key={url} text={url} label="Copy URL" /></div> :
           <p role="alert">Enter a port from 1 to 65535 without leading zeros.</p>}
         <div className="bench-probe">
           <span className="bench-kicker">Live Local Proxy Probe</span>
           <p>Send only <code>eth_chainId</code> and <code>eth_blockNumber</code> to this endpoint. The proxy may forward them upstream.</p>
           <button className="btn-primary" disabled={status.busy || !url} onClick={test}>
-            {status.busy ? 'Checking…' : 'Test Local VeilRPC Proxy'}
+            {status.busy ? 'Checking…' : 'Test Local Proxy'}
           </button>
           <p role="status" className={status.error ? 'bench-warn' : ''}>{status.message || 'Not tested yet.'}</p>
           <p>This checks connectivity and chain ID. It cannot verify Nym routing.</p>
@@ -189,10 +195,9 @@ export function QuickConnect({ active }: { active: boolean }) {
           {clients.map(name => <option key={name}>{name}</option>)}
         </select>
         <pre><code>{snippet || 'Choose a valid local port first.'}</code></pre>
-        <p>{client === clients[0] ? 'Edit the network’s RPC settings, add the URL and select it as the active endpoint. Other wallet services may still use their own servers.' :
-          client === 'Foundry cast' ? 'Run the commands one at a time. Verify the chain ID before reading a block.' :
+        <p>{client === 'Foundry cast' ? 'Run the commands one at a time. Verify the chain ID before reading a block.' :
           'Run as a Node.js ES module with the selected library installed. Node fetch uses the built-in client.'}</p>
-        {chain === 97 && <p>Testnet requires a compatible external proxy. The included SDK supports BSC mainnet and opBNB.</p>}
+        <p>Only this client uses the URL. Other apps and wallet services keep their own routes.</p>
       </section>
     </div>
   </>

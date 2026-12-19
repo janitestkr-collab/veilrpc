@@ -6,6 +6,12 @@
 
 Run `cd web`, `npm ci` and `npm run dev`, then open the local URL printed by Vite. The hosted studio may still show the earlier release.
 
+### Lookup · Check token approvals
+
+From `core/`, run `npm ci` once, then `npm run lookup` in an interactive terminal. Enter a public address and review the scope before typing `LOOKUP`. The BSC RPC sees the address and the WBNB, USDT, USDC and CAKE bundle through Nym. The 12 reads cover chain checks, a block number, native balance, token balances and allowances for **only** the PancakeSwap V2 router. Other spenders are outside this check.
+
+Use **Open My Lookup** to inspect the private JSON from `~/.veilrpc/`. The app reads it in memory. Local files are self-reported and excluded from public exports. Switch tokens and thresholds without querying again. The CLI counts extra reader calls during its 12 comparisons. The browser separately counts fetch and XHR resource entries while the review is visible. **View Stored Live Proof** opens the archived public audit.
+
 ### RPC Leak Lab · Interactive Policy Simulation
 
 Start with **MetaMask Portfolio Batch**, **DEX Quote + Approval**, **Signed Tx Broadcast** or **Agent Multi-Contract Poll**. These are illustrative requests. Edit a preset or paste a redacted [JSON-RPC 2.0](https://www.jsonrpc.org/specification) request or nonempty batch. The editor analyzes text in memory and never sends it to the proxy. Keep secrets and real signed payloads out of the editor. Inspect fields to see method counts and explicit 20-byte address paths in positional or named parameters. Encoded arguments and signed bytes are opaque.
@@ -14,9 +20,9 @@ Compare the direct baseline with a simulated policy. The heuristic adds up to 10
 
 ### Quick Connect · Live Local Proxy Probe
 
-Start your own trusted HTTP JSON-RPC proxy on this device. Choose BSC Mainnet (56) or Testnet (97) and its port. Copy the URL or setup for [MetaMask](https://support.metamask.com/configure/networks/how-to-add-a-custom-network-rpc/)/Rabby, [Foundry cast](https://getfoundry.sh/reference/cast/chain-id/), viem, [ethers v6](https://docs.ethers.org/v6/api/providers/jsonrpc/) or Node fetch. The included SDK runs without a proxy server and does not provide a testnet transport. Use the SDK example below for direct read-only integration with Nym.
+From `core/` after `npm ci`, start `npm run serve-rpc -- 56 8545` for BSC Mainnet or `npm run serve-rpc -- 204 8545` for opBNB. Wait for chain verification before using the matching viem, cast, ethers or Node example. The server binds only to `127.0.0.1`, accepts single read requests up to 64 KiB and stops with Ctrl+C. Local programs can use it without authentication. Browser calls are limited to chain and block probes from the studio (local ports 5174 and 4174 or the hosted origin). Testnet 97 requires a separate external proxy. The archived source digest covers the original SDK, excluding these new CLI and HTTP adapters.
 
-**Test Local VeilRPC Proxy** sends only `eth_chainId` followed by `eth_blockNumber` on a chain match to `http://127.0.0.1:<port>`. It refuses redirects, omits credentials and times out after 30 seconds. The proxy may forward reads upstream. If unavailable, check the port, browser local network permissions and the proxy’s allowed origins for this page. A matching response establishes connectivity and reported chain ID only. Check proxy routing and wallet fallback settings separately.
+**Test Local Proxy** sends only `eth_chainId` followed by `eth_blockNumber` on a chain match to `http://127.0.0.1:<port>`. It refuses redirects, omits credentials and times out after 30 seconds. The proxy may forward reads upstream. If unavailable, check the port, browser local network permissions and the proxy’s allowed origins for this page. A matching response establishes connectivity and reported chain ID only. Check proxy routing and wallet fallback settings separately.
 
 ### Proof · Pinned Measured Proof
 
